@@ -27,8 +27,8 @@ is the one at the top of its `verdict.md`).
 | lem_in | ✅ |
 | libft | ⬜ |
 | minishell | ⬜ |
-| minitalk | ⬜ |
-| netpractice | ⬜ |
+| minitalk | ✅ |
+| netpractice | ✅ |
 | philosophers | ⬜ |
 | push_swap | ✅ |
 | rubik | ✅ |
