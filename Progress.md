@@ -6,6 +6,7 @@ is the one at the top of its `verdict.md`).
 | Project | Run |
 |---|:---:|
 | 42run | ⬜ |
+| B | ✅ |
 | born2beroot | ⬜ |
 | computorv1 | ✅ |
 | computorv2 | ✅ |
@@ -13,8 +14,10 @@ is the one at the top of its `verdict.md`).
 | cub3d | ✅ |
 | dr-quine | ✅ |
 | fract-ol | ✅ |
+| ft_ality | ✅ |
 | ft_lex | ✅ |
 | ft_printf | ⬜ |
+| ft_select | ✅ |
 | ft_ssl_des | ✅ |
 | ft_ssl_md5 | ✅ |
 | ft_ssl_rsa | ✅ |
