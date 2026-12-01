@@ -1,5 +1,6 @@
 # VS Code extensions (Open VSX ids, publisher.name), installed when the editor starts if they are not already.
 # An extension you install or uninstall in the editor is added here or taken off by itself. `#` starts a comment.
+dokca.42-ft-count-line
 haskell.language-haskell
 llvm-vs-code-extensions.vscode-clangd
 mads-hartmann.bash-ide-vscode
