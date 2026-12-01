@@ -27,6 +27,7 @@ is the one at the top of its `verdict.md`).
 | get_next_line | ⬜ |
 | inception | ⬜ |
 | lem_in | ✅ |
+| libasm | ✅ |
 | libft | ⬜ |
 | minishell | ⬜ |
 | minitalk | ✅ |
