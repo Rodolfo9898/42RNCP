@@ -465,6 +465,7 @@ commit it is at, and the newest commit is read from GitHub (`git ls-remote`). Ru
 your own ssh keys):
 
 ```sh
+make update          # commit what is not committed in each project of ./projects, push it, and record the new commits in 42Cursus
 make cursus-push     # push your projects (all of ./projects) to their own GitHub repos
 make refresh         # pull the newest commits of every project of ./projects from its GitHub repo (also `make cursus-refresh`)
 make cursus          # once: create the private GitHub repo (needs `brew install gh && gh auth login`)
@@ -472,7 +473,22 @@ make cursus-sort     # add every git repo of ./projects to it as a submodule, in
 make cursus-update   # move every submodule to the newest commit of its own GitHub repo, and push
 ```
 
-The usual round after working on projects: `make cursus-push`, then `make cursus-update`.
+The usual round after working on projects is **`make update`**: it is `cursus-push` with the commit in front, then `cursus-update`.
+
+- **`update`** does, in this order, what you would do by hand: for each project of `./projects` it commits whatever is not committed
+  (`git add -A`, so new files that are not ignored too; one commit per project, with the message `Update`, or the one you give with
+  `MSG="fix the norm"`, the same in every project), pushes the current branch to the project's own `origin` (never forced, like
+  `cursus-push`), and finally records the new commits in 42Cursus (`cursus-update`). `make update ONLY="libft nm"` (or
+  `ONLY=cpp-modules`, `ONLY=cpp-modules/cpp00`) does it for those projects only, and `make update CURSUS_DRY_RUN=1` lists what it
+  would commit and push without doing any of it. It prints each commit with its first files, so a file that should not be there is
+  seen. It stops before touching 42Cursus when a commit or a push failed (the others are still pushed): fix it and run it again, it
+  does nothing twice. A project on a detached HEAD or without an `origin` is not committed (it says so, only when it has changes).
+  The project's **own submodules** (`libft` inside `push_swap`...) are handled with care. One with changes of its own is left alone
+  (`note push_swap/libft: has uncommitted changes of its own`): that work belongs to the submodule's own project, so commit and push
+  it there (it is the same repository as `projects/libft`: `make update ONLY=libft`), then move the submodule to the new commit
+  (`cd projects/push_swap/libft && git fetch && git checkout <commit>`) and run `make update ONLY=push_swap`, which records it.
+  A submodule sitting at a commit GitHub does not have is not recorded (`skip push_swap/libft: ...`), because a clone of the project
+  would fail on it. `make update` runs `scripts/cursus/cursus.sh save` and then `update`.
 
 - **`cursus-push`** pushes the current branch of every git repo in `./projects` to its own `origin`
   (`make cursus-push ONLY="libft nm"` for just those). A submodule only ever holds what GitHub has, so this is what makes
@@ -508,6 +524,51 @@ The usual round after working on projects: `make cursus-push`, then `make cursus
   other people wrote. `CURSUS_REPO`, `CURSUS_URL`, `CURSUS_VISIBILITY` and `PROJECTS_DIR` change what is used; `CURSUS_DIR` and
   `CURSUS_PUSH` no longer exist. If you still have the old `../42Cursus` folder, check `git -C ../42Cursus status -sb` shows
   nothing ahead of `origin`, then delete it.
+
+## The "Use of AI." paragraph of the READMEs
+
+Every project's README ends with the same paragraph (42 asks you to say how you used AI). `make readme` goes through every
+README under `./projects` (`PROJECTS_DIR`), including those of the submodules inside a project (`libft`, `ft_printf`...), finds the
+paragraph that starts with `**Use of AI.**` (up to the next blank line, however many lines it has) and replaces it with:
+
+> **Use of AI.** An AI assistant (Claude) reviewed the finished project against the subject, pointed out failures and explained why
+> they did not match the subject, and proposed fixes.
+
+```sh
+make readme                    # rewrite the READMEs
+make readme ARGS=--dry-run     # only list the ones that would change; a README with different wording is marked "(had other wording)"
+```
+
+A README that already has exactly that text is not touched (the command can be repeated), one without the paragraph is left
+alone (nothing is added), and line endings are kept. It only edits files: each change is in the project's own repository, so
+commit it there and then run `make cursus-push`. The text is `TEXT` in `scripts/readme/use-of-ai.py`.
+
+## Running the tests of a project after a clone: `make permission`
+
+Each project's `tests/` folder holds scripts (`mandatory.sh`, `bonus.sh`, `setup.sh`...). The `make docker-*` rules start them as
+`bash tests/mandatory.sh`, which works whatever their rights, but `./tests/mandatory.sh` needs the executable bit, and git records
+exactly that bit: a script committed as `100644` is "Permission denied" for everybody who clones the project. `make permission`
+sets the rights of every `tests/` folder under `./projects` (`PROJECTS_DIR`), and of the repos nested in the projects (`libs/libft`,
+`libs/ft_ssl_md5`...):
+
+| what | rights |
+| --- | --- |
+| a script directly in `tests/` (starts with `#!`, or ends in `.sh`) | `755` (`rwxr-xr-x`) |
+| any other file | `644` (`rw-r--r--`), or `755` if it was already executable |
+| the folders | `755` |
+
+Never `777`, never writable by group or others. Files in the sub-folders of `tests/` are fixtures: they keep the executable bit the
+author gave them, because it can be part of the test (webserv's `tests/cgi/noexec.py` must **not** be executable: the server has to
+refuse to run it). Only the files git knows are touched, so `test_out/` and the binaries the tests build are left alone.
+
+```sh
+make permission                  # fix the rights
+make permission ARGS=--check     # only list what is wrong, change nothing (exit 1 if something has to be fixed)
+```
+
+`--check` also reports a script that could not start for another reason: a Windows line ending in its `#!` line (a problem, exit 1)
+or an interpreter that is not installed on this computer (a note). Like `make readme`, it only changes files: the result is a mode
+change (`old mode 100644, new mode 100755`) in each project's own repository, to commit there and then `make cursus-push`.
 
 ## SSH troubleshooting
 

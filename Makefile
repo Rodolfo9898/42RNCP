@@ -153,6 +153,19 @@ cursus-refresh:
 refresh:
 	@sh scripts/cursus/cursus.sh refresh $(ONLY)
 
+# Publishes your work on the projects in one go: commits what is not committed in each project of ./projects (git add -A, so new files that are
+# not ignored too; one commit each), pushes it to the project's own GitHub repo (never forced), then records the new commits in 42Cursus
+# (`cursus-update`). It stops before 42Cursus if a commit or a push failed. Nothing of a project's own submodules (libft inside push_swap) is
+# committed from here: one with changes of its own is its own project's work, and one at a commit GitHub does not have is left out.
+#   make update                      every project that has something to commit or push
+#   make update ONLY="libft nm"      ...or only these (`ONLY=cpp-modules` or `ONLY=cpp-modules/cpp00` for those of a group)
+#   make update MSG="fix the norm"   the commit message ("Update" by default; the same one in every project)
+#   make update CURSUS_DRY_RUN=1     list what would be committed, pushed and recorded, and do none of it
+update: export CURSUS_MESSAGE = $(MSG)
+update:
+	@sh scripts/cursus/cursus.sh save $(ONLY)
+	@sh scripts/cursus/cursus.sh update
+
 # Subjects: fills samples/ (the PDFs, one folder per track, series in sub-folders) and artifacts/ (the other files of a project) from the
 # 42 intra, using the lists in src/scraper/data. Two ways, one scraper:
 #  - From the editor: `Verdict: Download Subjects from the Intra` (and `Show What Subjects Are Missing`). The `scraper` container does the work.
@@ -189,4 +202,21 @@ test-extension:
 	@cd tests/extension && npm install --no-audit --no-fund --silent
 	@uv run pytest tests/extension/test_extension.py -q
 
-.PHONY: all build run clean fclean re models token url apple ssh pubkeys progress scraper-dirs samples samples-login samples-plan cursus cursus-sort cursus-update cursus-push cursus-refresh refresh test-extension
+# Gives every README under ./projects (the projects' own, and those of their libft / ft_printf / ... submodules) the same "Use of AI."
+# paragraph: the one that starts with `**Use of AI.**`, up to the next blank line, becomes the sentence in scripts/readme/use-of-ai.py.
+# It only rewrites files, in each project's own repo: commit them there (and `make cursus-push`) as you do for any other change.
+#   make readme                      do it
+#   make readme ARGS=--dry-run       only list the READMEs that would change (those with other wording are marked)
+readme:
+	@python3 -I scripts/readme/use-of-ai.py $(PROJECTS_DIR) $(ARGS)
+
+# The access rights of the tests of every project under ./projects (and of the repos nested in them: libs/libft, ...), so that whoever
+# clones a repository can run them: `./tests/mandatory.sh`, not only `bash tests/mandatory.sh`. The scripts directly in a tests/ folder
+# become 755, the rest 644 (never 777; a fixture that is meant not to be executable, like webserv's tests/cgi/noexec.py, stays so).
+# Git records the executable bit: the change is a mode change in each project's own repo, to commit there (and `make cursus-push`).
+#   make permission                  fix them
+#   make permission ARGS=--check     only list what is wrong, change nothing (exit 1 if something has to be fixed)
+permission:
+	@python3 -I scripts/permission/tests-permission.py $(PROJECTS_DIR) $(ARGS)
+
+.PHONY: all build run clean fclean re models token url apple ssh pubkeys progress scraper-dirs samples samples-login samples-plan cursus cursus-sort cursus-update cursus-push cursus-refresh refresh update readme permission test-extension

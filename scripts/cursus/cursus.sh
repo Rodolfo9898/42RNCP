@@ -10,12 +10,15 @@
 #   push [name ...]         push the projects (all of the projects folder, or the ones named) to their own GitHub repos
 #   refresh [name ...]      pull the projects (all of the projects folder, or the ones named) from their own GitHub repos, and move
 #                           their own submodules to the commit each project records
+#   save [name ...]         commit what is not committed in the projects (all, or the ones named; one commit each, message in
+#                           CURSUS_MESSAGE, "Update" by default), then push them as `push` does. `make update` is save + update.
 # The track comes from the subject PDFs in samples/: a project named like a PDF (libft -> libft.pdf) goes in that PDF's
 # folder. A project with any other name needs name=track (e.g. ft_transcendence=common-core).
 # A submodule holds what a project's GitHub repo has, not your local folder: run `push` first so that `sort` and `update` see your
 # latest work.
 # Settings (environment): CURSUS_REPO (Rodolfo9898/42Cursus), CURSUS_URL (git@github.com:<CURSUS_REPO>.git), CURSUS_VISIBILITY
-# (private or public), PROJECTS_DIR (./projects), CURSUS_DRY_RUN (1: do everything except pushing, pulling and creating).
+# (private or public), PROJECTS_DIR (./projects), CURSUS_MESSAGE (the commit message of save), CURSUS_DRY_RUN (1: do everything except
+# committing, pushing, pulling and creating).
 root=$(cd "$(dirname "$0")/../.." && pwd)     # (scripts/cursus/cursus.sh: the repository is two folders up)
 cd "$root" || exit 1
 repo=${CURSUS_REPO:-Rodolfo9898/42Cursus}
@@ -286,6 +289,85 @@ select_projects() {
     done
 }
 
+# Commits what is not committed yet in project $1 (its name as select_projects prints it): everything `git add -A` sees, so new files
+# that are not ignored too, in one commit with the message $message. A project's own submodules (libft inside push_swap, ...) are not
+# swept in blindly: one with changes of its own is another project's work (commit it there), and one at a commit that GitHub does
+# not have would make the project impossible to clone, so its new position is left out; nor is a git repository that is not a
+# submodule of the project. Returns 1 when the commit failed.
+commit_project() {
+    cname=$1
+    cp_dir=$projects/$cname
+    [ -e "$cp_dir/.git" ] || return 0                       # (push says it: skip ... not a git repository)
+    skips=
+    subs=$(git -C "$cp_dir" ls-files --stage | awk -F'\t' '$1 ~ /^160000 / { print $2 }')
+    while IFS= read -r sub; do
+        [ -n "$sub" ] && [ -e "$cp_dir/$sub/.git" ] || continue
+        if [ -n "$(git -C "$cp_dir/$sub" status --porcelain 2>/dev/null)" ]; then
+            echo "note $cname/$sub: has uncommitted changes of its own, not committed here (they belong to its own project)"
+        fi
+        here=$(git -C "$cp_dir/$sub" rev-parse -q --verify HEAD 2>/dev/null)
+        [ -n "$here" ] && [ "$here" != "$(git -C "$cp_dir" rev-parse -q --verify "HEAD:$sub" 2>/dev/null)" ] || continue
+        if [ -z "$(git -C "$cp_dir/$sub" branch -r --contains "$here" 2>/dev/null)" ]; then
+            echo "skip $cname/$sub: is at $(printf '%.7s' "$here"), a commit GitHub does not have: push it from there first, or $cname could not be cloned" >&2
+            skips="$skips $sub"
+        fi
+    done <<EOF
+$subs
+EOF
+    set -- .
+    for sub in $skips; do set -- "$@" ":(exclude,literal)$sub"; done
+    # A git repository inside the project that is not one of its submodules (a clone of some helper): `git add -A` would record it as an
+    # empty "embedded repository", which nobody can clone. It is left out; `git submodule add` it, or ignore it, to settle it.
+    embedded=$(git -C "$cp_dir" status --porcelain --untracked-files=all -- "$@" 2>/dev/null | sed -n 's|^?? \(.*\)/$|\1|p')
+    while IFS= read -r sub; do
+        [ -n "$sub" ] && [ -e "$cp_dir/$sub/.git" ] || continue
+        echo "skip $cname/$sub: is a git repository that is not a submodule of $cname: not committed (git submodule add it, or ignore it)" >&2
+        set -- "$@" ":(exclude,literal)$sub"
+    done <<EOF
+$embedded
+EOF
+    changes=$(git -C "$cp_dir" status --porcelain --untracked-files=all --ignore-submodules=dirty -- "$@" 2>/dev/null)
+    [ -n "$changes" ] || return 0
+    count=$(printf '%s\n' "$changes" | wc -l | tr -d ' ')
+    shown=$(printf '%s\n' "$changes" | cut -c4- | head -n 5 | tr '\n' ' ')
+    [ "$count" -le 5 ] || shown="$shown... and $((count - 5)) more"
+    git -C "$cp_dir" remote get-url origin >/dev/null 2>&1 || { echo "skip $cname: $count uncommitted file(s), but no origin remote to push to: not committed"; return 0; }
+    git -C "$cp_dir" symbolic-ref -q HEAD >/dev/null 2>&1 || { echo "skip $cname: $count uncommitted file(s), but not on a branch (detached HEAD): not committed"; return 0; }
+    if [ "$dry" -eq 1 ]; then
+        echo "dry  $cname: would commit $count file(s): $shown"
+        return 0
+    fi
+    git -C "$cp_dir" add -A -- "$@" || { echo "fail $cname: could not stage the changes" >&2; return 1; }
+    if out=$(git -C "$cp_dir" commit -q -m "$message" 2>&1); then
+        echo "commit $cname: $count file(s): $shown"
+        committed=$((committed + 1))
+    else
+        echo "fail $cname: not committed: $(printf '%s' "$out" | tail -n 1) (the changes stay staged)" >&2
+        return 1
+    fi
+}
+
+# Commits what is not committed in the projects (all of the projects folder, or the ones named), one commit each, with the message in
+# CURSUS_MESSAGE ("Update"). Does not push: save does, after this.
+commit_projects() {
+    command -v git >/dev/null || die "git is not installed"
+    list=$(select_projects "$@") || exit 1
+    set --
+    while IFS= read -r n; do
+        [ -z "$n" ] || set -- "$@" "$n"
+    done <<EOF
+$list
+EOF
+    message=${CURSUS_MESSAGE:-Update}
+    committed=0
+    cfailed=0
+    for name in "$@"; do
+        commit_project "$name" || cfailed=$((cfailed + 1))
+    done
+    [ "$committed" -eq 0 ] || echo "cursus: committed $committed project(s)"
+    [ "$cfailed" -eq 0 ] || { echo "cursus: $cfailed project(s) could not be committed, see above" >&2; return 1; }
+}
+
 # Pushes the projects to their own GitHub repos (the current branch of each; never a force push), so that sort and update, which
 # read GitHub, see them. Uncommitted changes are not pushed (they are not commits).
 push_projects() {
@@ -445,6 +527,10 @@ case $cmd in
     update) update_projects ;;
     push) push_projects "$@" ;;
     refresh) refresh_projects "$@" ;;
+    save)
+        commit_projects "$@" || save_failed=1                   # (a project that could not be committed does not stop the others being pushed)
+        push_projects "$@"
+        [ -z "${save_failed:-}" ] || exit 1 ;;
     sort)
         for o in "$@"; do
             case $o in *=*) ;; *) die "expected name=track, got '$o'" ;; esac
@@ -452,5 +538,5 @@ case $cmd in
         done
         overrides="$*"
         sort_projects ;;
-    *) echo "usage: cursus.sh init | sort [name=track ...] | update | push [name ...] | refresh [name ...]" >&2; exit 2 ;;
+    *) echo "usage: cursus.sh init | sort [name=track ...] | update | push [name ...] | refresh [name ...] | save [name ...]" >&2; exit 2 ;;
 esac

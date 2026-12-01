@@ -16,8 +16,8 @@ is the one at the top of its `verdict.md`).
 | fract-ol | ✅ |
 | ft_ality | ✅ |
 | ft_lex | ✅ |
-| ft_ls | ✅ |
 | ft_printf | ⬜ |
+| ft_script | ✅ |
 | ft_select | ✅ |
 | ft_ssl_des | ✅ |
 | ft_ssl_md5 | ✅ |

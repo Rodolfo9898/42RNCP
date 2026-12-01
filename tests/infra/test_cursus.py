@@ -437,6 +437,226 @@ def test_a_dry_run_of_push_pushes_nothing(world):
     assert code == 0 and "dry  libft: would push 1 commit(s) of main" in out and git("rev-parse", "main", cwd=world.remote("libft")) == on_github
 
 
+# ---------------------------------------------------------------- save (make update: commit what is not committed, then push)
+
+
+def messy(repo: Path, **files):
+    """Uncommitted work in `repo`: the files given (name=text) are written, new or not."""
+    for name, text in files.items():
+        (repo / f"{name}.txt").write_text(text)
+
+
+def test_saving_commits_what_is_not_committed_and_pushes_it_and_a_second_time_does_nothing(world):
+    world.project("libft"), world.project("nm")
+    libft, nm = world.local("libft"), world.local("nm")
+    messy(libft, first="changed", brand_new="new")
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "commit libft: 2 file(s):" in out and "brand_new.txt" in out and "first.txt" in out
+    assert "commit nm" not in out and "cursus: committed 1 project(s)" in out and "push libft: 1 commit(s) of main" in out
+    assert git("log", "-1", "--format=%s", cwd=world.remote("libft")) == "Update"
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == git("rev-parse", "HEAD", cwd=libft)
+    assert git("status", "--porcelain", cwd=libft) == ""
+    code, out = world.run("save")
+    assert code == 0 and "commit libft" not in out and "cursus: committed" not in out and "ok   libft: nothing to push" in out and "ok   nm: nothing to push" in out
+
+
+def test_the_message_comes_from_cursus_message_and_may_hold_any_characters(world):
+    world.project("libft")
+    libft = world.local("libft")
+    messy(libft, a="a")
+    message = "it's a \"test\" $HOME `x`"
+    code, out = world.run("save", CURSUS_MESSAGE=message)
+    assert code == 0, out
+    assert git("log", "-1", "--format=%s", cwd=world.remote("libft")) == message
+    messy(libft, a="b")
+    assert world.run("save", CURSUS_MESSAGE="")[0] == 0                                  # empty: the default again
+    assert git("log", "-1", "--format=%s", cwd=world.remote("libft")) == "Update"
+
+
+def test_only_the_named_projects_are_committed_and_pushed_and_a_bad_name_is_refused(world):
+    world.project("libft"), world.project("nm")
+    libft, nm = world.local("libft"), world.local("nm")
+    messy(libft, x="x")
+    messy(nm, x="x")
+    code, out = world.run("save", "nm")
+    assert code == 0 and "commit nm" in out and "libft" not in out
+    assert git("status", "--porcelain", cwd=libft) == "?? x.txt"                           # not touched
+    code, out = world.run("save", "../libft")
+    assert code == 1 and "is not a project name" in out
+    assert world.run("save", "missing")[0] == 1
+
+
+def test_what_git_ignores_is_not_committed_and_the_files_are_listed_with_a_short_list_for_many(world):
+    world.project("libft")
+    libft = world.local("libft")
+    (libft / ".gitignore").write_text("*.o\nbuild/\n")
+    (libft / "a.o").write_text("object")
+    (libft / "build").mkdir()
+    (libft / "build" / "big.bin").write_text("binary")
+    for i in range(8):
+        messy(libft, **{f"f{i}": "x"})
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "commit libft: 9 file(s):" in out and "... and 4 more" in out
+    committed = git("ls-tree", "-r", "--name-only", "main", cwd=world.remote("libft")).split()
+    assert "a.o" not in committed and "build/big.bin" not in committed and ".gitignore" in committed and "f7.txt" in committed
+
+
+def test_a_dry_run_of_save_says_what_it_would_commit_and_commits_and_pushes_nothing(world):
+    world.project("libft")
+    libft = world.local("libft")
+    messy(libft, a="a")
+    before = git("rev-parse", "HEAD", cwd=libft)
+    code, out = world.run("save", CURSUS_DRY_RUN="1")
+    assert code == 0 and "dry  libft: would commit 1 file(s): a.txt" in out and "cursus: committed" not in out
+    assert git("rev-parse", "HEAD", cwd=libft) == before and git("status", "--porcelain", cwd=libft) == "?? a.txt"
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == before
+
+
+def test_a_project_that_cannot_be_pushed_is_not_committed_and_says_why_but_only_when_it_has_changes(world):
+    world.project("libft"), world.project("nm"), world.project("quiet")
+    libft, nm, quiet = world.local("libft"), world.local("nm"), world.local("quiet")
+    git("checkout", "-q", "--detach", cwd=libft)
+    git("remote", "remove", "origin", cwd=nm)
+    git("checkout", "-q", "--detach", cwd=quiet)                                          # detached too, but nothing to commit
+    messy(libft, a="a")
+    messy(nm, a="a")
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "skip libft: 1 uncommitted file(s), but not on a branch (detached HEAD): not committed" in out
+    assert "skip nm: 1 uncommitted file(s), but no origin remote to push to: not committed" in out
+    assert "skip quiet: not on a branch" in out and "uncommitted" not in out.split("skip quiet")[1].splitlines()[0]
+    assert git("status", "--porcelain", cwd=libft) == "?? a.txt"                          # left exactly as it was
+
+
+def test_a_commit_that_fails_is_reported_and_the_others_are_still_committed_and_pushed(world):
+    world.project("libft"), world.project("nm")
+    libft, nm = world.local("libft"), world.local("nm")
+    hook = libft / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho nope >&2\nexit 1\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+    messy(libft, a="a")
+    messy(nm, a="a")
+    code, out = world.run("save")
+    assert code == 1 and "fail libft: not committed:" in out and "the changes stay staged" in out
+    assert "commit nm: 1 file(s)" in out and "push nm: 1 commit(s)" in out and "1 project(s) could not be committed" in out
+    assert git("rev-parse", "main", cwd=world.remote("nm")) == git("rev-parse", "HEAD", cwd=nm)
+
+
+def test_the_repositories_of_a_group_are_saved_with_it_or_one_by_one(world):
+    world.project("cpp00"), world.project("cpp01")
+    group = world.projects / "cpp-modules"
+    group.mkdir()
+    for name in ("cpp00", "cpp01"):
+        git("clone", "-q", str(world.remote(name)), str(group / name), cwd=world.base)
+        messy(group / name, x="x")
+    code, out = world.run("save", "cpp-modules/cpp01")
+    assert code == 0 and "commit cpp-modules/cpp01" in out and "cpp00" not in out
+    code, out = world.run("save", "cpp-modules")
+    assert code == 0 and "commit cpp-modules/cpp00" in out and "cpp-modules/cpp01: nothing to push" in out
+
+
+def submodule_world(world):
+    """`push_swap` with `libft` as a submodule, both cloned into the projects folder (the submodule checked out, detached, as git leaves it)."""
+    world.project("push_swap"), world.project("libft")
+    with_submodule(world, "push_swap", "libft")
+    parent = world.local("push_swap")
+    git("submodule", "update", "--init", cwd=parent)
+    return parent, parent / "libft"
+
+
+def test_a_submodule_with_changes_of_its_own_is_left_alone_and_the_project_is_committed_without_it(world):
+    parent, sub = submodule_world(world)
+    messy(sub, wip="work in progress in libft")
+    messy(parent, mine="mine")
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "note push_swap/libft: has uncommitted changes of its own, not committed here" in out and "commit push_swap: 1 file(s): mine.txt" in out
+    assert git("status", "--porcelain", cwd=sub) == "?? wip.txt"                          # still there, uncommitted
+    assert git("rev-parse", "main", cwd=world.remote("push_swap")) == git("rev-parse", "HEAD", cwd=parent)
+
+
+def test_a_submodule_moved_to_a_commit_github_has_is_recorded_by_the_project(world):
+    parent, sub = submodule_world(world)
+    newer = world.commit("libft", "newer")                                                 # on GitHub, not yet in the project
+    git("fetch", "-q", "origin", cwd=sub)
+    git("checkout", "-q", newer, cwd=sub)
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "commit push_swap: 1 file(s): libft" in out and "skip" not in out
+    assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == newer
+
+
+def test_a_submodule_at_a_commit_github_does_not_have_is_never_recorded_because_nobody_could_clone_it(world):
+    parent, sub = submodule_world(world)
+    recorded = git("rev-parse", "HEAD:libft", cwd=parent)
+    git("commit", "-q", "--allow-empty", "-m", "only here", cwd=sub)
+    messy(parent, mine="mine")
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "skip push_swap/libft: is at" in out and "a commit GitHub does not have" in out
+    assert "commit push_swap: 1 file(s): mine.txt" in out
+    assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == recorded      # the pointer did not move
+    code, out = world.run("save")                                                         # nothing else to do: only the unpublished pointer is left
+    assert code == 0 and "commit push_swap" not in out and "cursus: committed" not in out and "skip push_swap/libft" in out
+
+
+def test_a_git_repository_inside_a_project_that_is_not_one_of_its_submodules_is_not_committed_as_an_embedded_repository(world):
+    world.project("cpp00"), world.project("cpp_utils")
+    repo = world.local("cpp00")
+    git("clone", "-q", str(world.remote("cpp_utils")), str(repo / "eval_helper" / "cpp_utils"), cwd=world.base)       # cloned by hand, never `submodule add`ed
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "skip cpp00/eval_helper/cpp_utils: is a git repository that is not a submodule of cpp00" in out and "commit cpp00" not in out
+    messy(repo, mine="mine")
+    code, out = world.run("save")
+    assert code == 0 and "commit cpp00: 1 file(s): mine.txt" in out, out
+    assert git("ls-tree", "-r", "--name-only", "main", cwd=world.remote("cpp00")).split() == ["first.txt", "mine.txt"]
+    assert git("ls-files", "--stage", cwd=repo).count("160000") == 0
+
+
+def run_make_update(world, *args, **env):
+    done = subprocess.run(["make", "update", *args], cwd=ROOT, capture_output=True, text=True, timeout=180,
+                          env={**ENV, "CURSUS_URL": str(world.cursus), "PROJECTS_DIR": str(world.projects), "TMPDIR": str(world.base / "tmp"), **env})
+    return done.returncode, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+def test_make_update_commits_pushes_and_records_the_new_commit_in_42cursus(world):
+    world.project("libft"), world.project("nm")
+    world.build("common-core/libft", "common-core/nm")
+    libft, nm = world.local("libft"), world.local("nm")
+    messy(libft, a="a")
+    messy(nm, a="a")
+    before = world.position("common-core/nm")
+    code, out = run_make_update(world, "ONLY=libft", "MSG=fix the norm")
+    assert code == 0, out
+    assert git("log", "-1", "--format=%s", cwd=world.remote("libft")) == "fix the norm"
+    assert world.position("common-core/libft") == git("rev-parse", "HEAD", cwd=libft)     # 42Cursus records it
+    assert world.position("common-core/nm") == before and git("status", "--porcelain", cwd=nm) == "?? a.txt"     # nm was not named: untouched
+    assert out.index("commit libft") < out.index("push libft") < out.index("up   common-core/libft")
+    assert world.leftovers() == []
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+def test_make_update_stops_before_42cursus_when_a_commit_fails_and_a_dry_run_does_nothing(world):
+    world.project("libft")
+    world.build("common-core/libft")
+    libft = world.local("libft")
+    messy(libft, a="a")
+    commits, position = world.commits(), world.position("common-core/libft")
+    code, out = run_make_update(world, "CURSUS_DRY_RUN=1")
+    assert code == 0 and "dry  libft: would commit 1 file(s): a.txt" in out and "dry run, nothing pushed" not in out.split("would commit")[0]
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == position and world.commits() == commits
+    hook = libft / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+    code, out = run_make_update(world)
+    assert code != 0 and "fail libft: not committed" in out and "cursus: no projects" not in out and "common-core/libft" not in out
+    assert world.commits() == commits and world.position("common-core/libft") == position
+
+
 # ---------------------------------------------------------------- refresh
 
 
@@ -702,4 +922,6 @@ def test_the_make_targets_and_the_usage_line_exist():
         assert f"\n{target}:\n\t@sh scripts/cursus/cursus.sh {command}\n" in makefile, target
         assert target in makefile.split(".PHONY:")[1].split()
     done = subprocess.run(["sh", str(SCRIPT), "nonsense"], capture_output=True, text=True)
-    assert done.returncode == 2 and "| update | push [name ...] | refresh [name ...]" in done.stderr
+    assert done.returncode == 2 and "| update | push [name ...] | refresh [name ...] | save [name ...]" in done.stderr
+    assert "\nupdate: export CURSUS_MESSAGE = $(MSG)\nupdate:\n\t@sh scripts/cursus/cursus.sh save $(ONLY)\n\t@sh scripts/cursus/cursus.sh update\n" in makefile
+    assert "update" in makefile.split(".PHONY:")[1].split()
