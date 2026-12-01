@@ -483,12 +483,23 @@ The usual round after working on projects is **`make update`**: it is `cursus-pu
   would commit and push without doing any of it. It prints each commit with its first files, so a file that should not be there is
   seen. It stops before touching 42Cursus when a commit or a push failed (the others are still pushed): fix it and run it again, it
   does nothing twice. A project on a detached HEAD or without an `origin` is not committed (it says so, only when it has changes).
-  The project's **own submodules** (`libft` inside `push_swap`...) are handled with care. One with changes of its own is left alone
-  (`note push_swap/libft: has uncommitted changes of its own`): that work belongs to the submodule's own project, so commit and push
-  it there (it is the same repository as `projects/libft`: `make update ONLY=libft`), then move the submodule to the new commit
-  (`cd projects/push_swap/libft && git fetch && git checkout <commit>`) and run `make update ONLY=push_swap`, which records it.
-  A submodule sitting at a commit GitHub does not have is not recorded (`skip push_swap/libft: ...`), because a clone of the project
-  would fail on it. `make update` runs `scripts/cursus/cursus.sh save` and then `update`.
+  The project's **own submodules** (`libft` inside `push_swap`...) are saved first, the innermost first, so that the project records
+  their new commits: each one that has changes is committed and pushed (to the branch it is on, or, on the detached HEAD git leaves
+  a submodule on, to the branch `.gitmodules` says it follows, else the default branch of its `origin`), and then the project commits
+  the new position. Four cases are worth knowing:
+  - A copy that is **behind** its origin whose changes **GitHub already has** (the same repository saved from another project:
+    `ft_ssl_md5` inside `ft_ssl_des`, after `ft_ssl_md5` itself was pushed) is not committed a second time, which GitHub would refuse:
+    it is moved to the newest commit (`move ...: GitHub already has these N change(s)`). Same content and same mode, or it is not done.
+  - A copy that is behind with changes GitHub does **not** have is reported and left exactly as it is (`fail ...: is behind main of its
+    origin and its changes are not in it`): run `git pull` in it first. If it is a copy of another project (`ft_ssl_rsa/libs/ft_ssl_des`
+    is `ft_ssl_des`), that project is pushed at the end of the same run, so running `make update` a second time moves it.
+  - A submodule sitting at a commit GitHub does not have is never recorded (`skip push_swap/libft: ...`), because a clone of the project
+    would fail on it.
+  - A git repository that git does not know (an untracked clone such as `eval_helper/cpp_utils`) is added as a submodule with the
+    address of its `origin` (`add ...`), as webserv has its `eval_helper/` ones; `git add -A` would have recorded an empty
+    "embedded repository" that nobody can clone. One with no `origin`, or at a commit GitHub does not have, is left out and says why.
+
+  `make update` runs `scripts/cursus/cursus.sh save` and then `update`.
 
 - **`cursus-push`** pushes the current branch of every git repo in `./projects` to its own `origin`
   (`make cursus-push ONLY="libft nm"` for just those). A submodule only ever holds what GitHub has, so this is what makes

@@ -11,7 +11,9 @@
 #   refresh [name ...]      pull the projects (all of the projects folder, or the ones named) from their own GitHub repos, and move
 #                           their own submodules to the commit each project records
 #   save [name ...]         commit what is not committed in the projects (all, or the ones named; one commit each, message in
-#                           CURSUS_MESSAGE, "Update" by default), then push them as `push` does. `make update` is save + update.
+#                           CURSUS_MESSAGE, "Update" by default), then push them as `push` does. The repositories nested in a project
+#                           (libft inside push_swap, ...) are committed and pushed first, the innermost first, so that the project
+#                           records their new commits. `make update` is save + update.
 # The track comes from the subject PDFs in samples/: a project named like a PDF (libft -> libft.pdf) goes in that PDF's
 # folder. A project with any other name needs name=track (e.g. ft_transcendence=common-core).
 # A submodule holds what a project's GitHub repo has, not your local folder: run `push` first so that `sort` and `update` see your
@@ -289,26 +291,147 @@ select_projects() {
     done
 }
 
-# Commits what is not committed yet in project $1 (its name as select_projects prints it): everything `git add -A` sees, so new files
-# that are not ignored too, in one commit with the message $message. A project's own submodules (libft inside push_swap, ...) are not
-# swept in blindly: one with changes of its own is another project's work (commit it there), and one at a commit that GitHub does
-# not have would make the project impossible to clone, so its new position is left out; nor is a git repository that is not a
-# submodule of the project. Returns 1 when the commit failed.
-commit_project() {
-    cname=$1
-    cp_dir=$projects/$cname
-    [ -e "$cp_dir/.git" ] || return 0                       # (push says it: skip ... not a git repository)
-    skips=
-    subs=$(git -C "$cp_dir" ls-files --stage | awk -F'\t' '$1 ~ /^160000 / { print $2 }')
-    while IFS= read -r sub; do
-        [ -n "$sub" ] && [ -e "$cp_dir/$sub/.git" ] || continue
-        if [ -n "$(git -C "$cp_dir/$sub" status --porcelain 2>/dev/null)" ]; then
-            echo "note $cname/$sub: has uncommitted changes of its own, not committed here (they belong to its own project)"
+tab=$(printf '\t')
+
+# Prints the repositories nested in the repository at $1 (its submodules, theirs...), one per line as "<folder of the one that holds it><TAB>
+# <path>", the deepest first: a nested repository is saved before the one that holds it, which then records its new commit.
+nested_repos() {
+    nr_level=$1
+    nr_all=
+    while [ -n "$nr_level" ]; do
+        nr_next=
+        while IFS= read -r nr_dir; do
+            [ -n "$nr_dir" ] || continue
+            nr_subs=$(git -C "$nr_dir" ls-files --stage 2>/dev/null | awk -F'\t' '$1 ~ /^160000 / { print $2 }')
+            while IFS= read -r nr_sub; do
+                [ -n "$nr_sub" ] && [ -e "$nr_dir/$nr_sub/.git" ] || continue
+                nr_next="$nr_next$nr_dir/$nr_sub
+"
+                nr_all="$nr_dir$tab$nr_sub
+$nr_all"
+            done <<EOF
+$nr_subs
+EOF
+        done <<EOF
+$nr_level
+EOF
+        nr_level=$nr_next
+    done
+    printf '%s' "$nr_all"
+}
+
+# Prints the branch of its origin that the repository nested at path $2 of the repository $1 follows: the `branch` set for it in the
+# .gitmodules of $1, else the default branch of its origin (main or master when that is not known). Prints nothing when it cannot tell.
+follow_branch() {
+    fb=$(git -C "$1" config -f .gitmodules --name-only --get-regexp '^submodule\..*\.path$' 2>/dev/null | while IFS= read -r setting; do
+        [ "$(git -C "$1" config -f .gitmodules --get "$setting")" = "$2" ] || continue
+        name=${setting#submodule.}
+        git -C "$1" config -f .gitmodules --get "submodule.${name%.path}.branch"
+        break
+    done)
+    [ "$fb" != . ] || fb=
+    if [ -z "$fb" ]; then
+        fb=$(git -C "$1/$2" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+        fb=${fb#origin/}
+    fi
+    if [ -z "$fb" ]; then
+        for b in main master; do
+            if git -C "$1/$2" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1; then fb=$b; break; fi
+        done
+    fi
+    printf '%s' "$fb"
+}
+
+# Succeeds when every change listed in $3 (the lines of `git status --porcelain` of the repository at $1) is already what commit $2 has:
+# the same content and the same mode, a file that is gone in both. Then the commit holds the work, and the changes are not needed.
+already_upstream() {
+    au_index=$tmp/index
+    rm -f "$au_index"
+    GIT_INDEX_FILE=$au_index git -C "$1" read-tree "$2" 2>/dev/null || return 1
+    au_ok=0
+    while IFS= read -r au_line; do
+        [ -n "$au_line" ] || continue
+        au_file=${au_line#???}
+        case $au_file in *' -> '* | \"*) au_ok=1; break ;; esac           # (renames and quoted names: not worth guessing)
+        case $au_line in '??'*) git -C "$1" cat-file -e "$2:$au_file" 2>/dev/null || { au_ok=1; break; } ;; esac
+        GIT_INDEX_FILE=$au_index git -C "$1" diff --quiet -- "$au_file" || { au_ok=1; break; }
+    done <<EOF
+$3
+EOF
+    rm -f "$au_index"
+    return $au_ok
+}
+
+# Registers as submodules the git repositories inside repository $1 (shown as $2) that git does not know: an untracked clone such as
+# eval_helper/cpp_utils. `git add -A` would record it as an empty "embedded repository", which nobody can clone; `git submodule add`
+# records it with its address (the one of its origin), like the helpers webserv has in eval_helper.
+register_embedded() {
+    re_failed=0
+    re_list=$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null | sed -n 's|^?? \(.*\)/$|\1|p')
+    while IFS= read -r re_sub; do
+        [ -n "$re_sub" ] && [ -e "$1/$re_sub/.git" ] || continue
+        re_url=$(git -C "$1/$re_sub" remote get-url origin 2>/dev/null)
+        if [ -z "$re_url" ]; then
+            echo "skip $2/$re_sub: is a git repository that git does not know, and it has no origin to record: not committed" >&2
+            continue
         fi
-        here=$(git -C "$cp_dir/$sub" rev-parse -q --verify HEAD 2>/dev/null)
-        [ -n "$here" ] && [ "$here" != "$(git -C "$cp_dir" rev-parse -q --verify "HEAD:$sub" 2>/dev/null)" ] || continue
-        if [ -z "$(git -C "$cp_dir/$sub" branch -r --contains "$here" 2>/dev/null)" ]; then
-            echo "skip $cname/$sub: is at $(printf '%.7s' "$here"), a commit GitHub does not have: push it from there first, or $cname could not be cloned" >&2
+        if [ -z "$(git -C "$1/$re_sub" branch -r --contains HEAD 2>/dev/null)" ]; then
+            echo "skip $2/$re_sub: is a git repository that git does not know, at a commit GitHub does not have: push it from there first" >&2
+            continue
+        fi
+        if [ "$dry" -eq 1 ]; then
+            echo "dry  $2: would add $re_sub as a submodule ($re_url)"
+        elif re_out=$(git -C "$1" submodule add -q "$re_url" "$re_sub" 2>&1 </dev/null); then
+            echo "add  $2: $re_sub as a submodule ($re_url)"
+        else
+            echo "fail $2: could not add $re_sub as a submodule: $(printf '%s' "$re_out" | tail -n 1)" >&2
+            re_failed=1
+        fi
+    done <<EOF
+$re_list
+EOF
+    return $re_failed
+}
+
+# Pushes the commit a repository nested in a project is at ($1: its folder, $2: its name as shown, $3 and $4: the repository that holds
+# it and its path there): the branch it is on, or, on a detached HEAD (how git leaves a submodule), the branch it follows. Never forced.
+publish_nested() {
+    if pn_branch=$(git -C "$1" symbolic-ref -q --short HEAD); then
+        pn_where=$pn_branch
+        if git -C "$1" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then pn_args="push"; else pn_args="push -u origin $pn_branch"; fi
+    else
+        pn_where=$(follow_branch "$3" "$4")
+        [ -n "$pn_where" ] || { echo "fail $2: not pushed: it is on no branch and I cannot tell which branch of its origin it follows" >&2; return 1; }
+        pn_args="push origin HEAD:refs/heads/$pn_where"
+    fi
+    if pn_out=$(git -C "$1" $pn_args 2>&1 </dev/null); then
+        echo "push $2: to $pn_where"
+    else
+        echo "fail $2: not pushed: $(printf '%s' "$pn_out" | tail -n 1) (never forced; GitHub has commits this copy does not)" >&2
+        return 1
+    fi
+}
+
+# Commits what is not committed yet in the repository at $1 (shown as $2): everything `git add -A` sees, so new files that are not ignored
+# too, in one commit with the message $message. $3 is 1 for a repository nested in a project ($4 and $5: the repository that holds it and its
+# path there), which may be on a detached HEAD and is pushed here (a project itself is pushed by push_projects). A repository nested in it
+# with changes of its own was saved before; one at a commit GitHub does not have is not recorded (nobody could clone the project), nor is a
+# git repository that git does not know. A nested copy that is behind its origin, whose changes are all in the origin's newest commit
+# already (the same repository, saved from another project), is moved to that commit instead. Returns 1 when something failed.
+commit_repo() {
+    cr_dir=$1; cr_label=$2; cr_nested=$3; cr_parent=$4; cr_path=$5
+    [ -e "$cr_dir/.git" ] || return 0                       # (push says it: skip ... not a git repository)
+    skips=
+    subs=$(git -C "$cr_dir" ls-files --stage | awk -F'\t' '$1 ~ /^160000 / { print $2 }')
+    while IFS= read -r sub; do
+        [ -n "$sub" ] && [ -e "$cr_dir/$sub/.git" ] || continue
+        if [ -n "$(git -C "$cr_dir/$sub" status --porcelain 2>/dev/null)" ]; then
+            echo "note $cr_label/$sub: has uncommitted changes of its own, not committed here (they belong to its own project)"
+        fi
+        here=$(git -C "$cr_dir/$sub" rev-parse -q --verify HEAD 2>/dev/null)
+        [ -n "$here" ] && [ "$here" != "$(git -C "$cr_dir" rev-parse -q --verify "HEAD:$sub" 2>/dev/null)" ] || continue
+        if [ -z "$(git -C "$cr_dir/$sub" branch -r --contains "$here" 2>/dev/null)" ]; then
+            echo "skip $cr_label/$sub: is at $(printf '%.7s' "$here"), a commit GitHub does not have: push it from there first, or $cr_label could not be cloned" >&2
             skips="$skips $sub"
         fi
     done <<EOF
@@ -316,39 +439,86 @@ $subs
 EOF
     set -- .
     for sub in $skips; do set -- "$@" ":(exclude,literal)$sub"; done
-    # A git repository inside the project that is not one of its submodules (a clone of some helper): `git add -A` would record it as an
-    # empty "embedded repository", which nobody can clone. It is left out; `git submodule add` it, or ignore it, to settle it.
-    embedded=$(git -C "$cp_dir" status --porcelain --untracked-files=all -- "$@" 2>/dev/null | sed -n 's|^?? \(.*\)/$|\1|p')
+    embedded=$(git -C "$cr_dir" status --porcelain --untracked-files=all -- "$@" 2>/dev/null | sed -n 's|^?? \(.*\)/$|\1|p')
     while IFS= read -r sub; do
-        [ -n "$sub" ] && [ -e "$cp_dir/$sub/.git" ] || continue
-        echo "skip $cname/$sub: is a git repository that is not a submodule of $cname: not committed (git submodule add it, or ignore it)" >&2
-        set -- "$@" ":(exclude,literal)$sub"
+        [ -n "$sub" ] && [ -e "$cr_dir/$sub/.git" ] || continue
+        set -- "$@" ":(exclude,literal)$sub"                # (register_embedded said why, if it could not add it)
     done <<EOF
 $embedded
 EOF
-    changes=$(git -C "$cp_dir" status --porcelain --untracked-files=all --ignore-submodules=dirty -- "$@" 2>/dev/null)
+    changes=$(git -C "$cr_dir" status --porcelain --untracked-files=all --ignore-submodules=dirty -- "$@" 2>/dev/null)
     [ -n "$changes" ] || return 0
     count=$(printf '%s\n' "$changes" | wc -l | tr -d ' ')
     shown=$(printf '%s\n' "$changes" | cut -c4- | head -n 5 | tr '\n' ' ')
     [ "$count" -le 5 ] || shown="$shown... and $((count - 5)) more"
-    git -C "$cp_dir" remote get-url origin >/dev/null 2>&1 || { echo "skip $cname: $count uncommitted file(s), but no origin remote to push to: not committed"; return 0; }
-    git -C "$cp_dir" symbolic-ref -q HEAD >/dev/null 2>&1 || { echo "skip $cname: $count uncommitted file(s), but not on a branch (detached HEAD): not committed"; return 0; }
+    git -C "$cr_dir" remote get-url origin >/dev/null 2>&1 || { echo "skip $cr_label: $count uncommitted file(s), but no origin remote to push to: not committed"; return 0; }
+    if [ "$cr_nested" -eq 0 ]; then
+        git -C "$cr_dir" symbolic-ref -q HEAD >/dev/null 2>&1 || { echo "skip $cr_label: $count uncommitted file(s), but not on a branch (detached HEAD): not committed"; return 0; }
+    else
+        git -C "$cr_dir" fetch -q origin 2>/dev/null </dev/null || { echo "fail $cr_label: could not fetch its origin (network, or the ssh key?): not committed" >&2; return 1; }
+        if ! git -C "$cr_dir" symbolic-ref -q HEAD >/dev/null 2>&1; then              # a detached HEAD: it must be at what its branch has
+            cr_branch=$(follow_branch "$cr_parent" "$cr_path")
+            cr_tip=
+            [ -z "$cr_branch" ] || cr_tip=$(git -C "$cr_dir" rev-parse -q --verify "refs/remotes/origin/$cr_branch" 2>/dev/null)
+            [ -n "$cr_tip" ] || { echo "fail $cr_label: is on no branch and I cannot tell which branch of its origin it follows (set \`branch\` for it in .gitmodules): not committed" >&2; return 1; }
+            if [ "$(git -C "$cr_dir" rev-parse HEAD)" != "$cr_tip" ]; then
+                if git -C "$cr_dir" merge-base --is-ancestor HEAD "$cr_tip" 2>/dev/null && already_upstream "$cr_dir" "$cr_tip" "$changes"; then
+                    if [ "$dry" -eq 1 ]; then
+                        echo "dry  $cr_label: GitHub already has these $count change(s): would move to $(printf '%.7s' "$cr_tip") instead of committing"
+                    else
+                        git -C "$cr_dir" checkout -q -f --detach "$cr_tip" 2>/dev/null </dev/null || { echo "fail $cr_label: could not move to $(printf '%.7s' "$cr_tip")" >&2; return 1; }
+                        echo "move $cr_label: GitHub already has these $count change(s): moved to $(printf '%.7s' "$cr_tip") instead of committing"
+                    fi
+                    return 0
+                fi
+                echo "fail $cr_label: is behind $cr_branch of its origin and its changes are not in it: update this copy first (git pull in it, or run this again once the project it comes from is pushed); nothing was changed" >&2
+                return 1
+            fi
+        fi
+    fi
     if [ "$dry" -eq 1 ]; then
-        echo "dry  $cname: would commit $count file(s): $shown"
+        echo "dry  $cr_label: would commit $count file(s): $shown"
         return 0
     fi
-    git -C "$cp_dir" add -A -- "$@" || { echo "fail $cname: could not stage the changes" >&2; return 1; }
-    if out=$(git -C "$cp_dir" commit -q -m "$message" 2>&1); then
-        echo "commit $cname: $count file(s): $shown"
-        committed=$((committed + 1))
+    git -C "$cr_dir" add -A -- "$@" || { echo "fail $cr_label: could not stage the changes" >&2; return 1; }
+    if out=$(git -C "$cr_dir" commit -q -m "$message" 2>&1); then
+        echo "commit $cr_label: $count file(s): $shown"
+        [ "$cr_nested" -eq 1 ] || committed=$((committed + 1))
     else
-        echo "fail $cname: not committed: $(printf '%s' "$out" | tail -n 1) (the changes stay staged)" >&2
+        echo "fail $cr_label: not committed: $(printf '%s' "$out" | tail -n 1) (the changes stay staged)" >&2
         return 1
     fi
+    [ "$cr_nested" -eq 0 ] || publish_nested "$cr_dir" "$cr_label" "$cr_parent" "$cr_path"
+}
+
+# Saves project $1 (its folder, shown as $2): the git repositories it holds that git does not know become submodules, then every
+# repository nested in it is committed and pushed, the deepest first, and last the project itself is committed (it records the new
+# commits of the ones nested in it; push_projects pushes it). Returns 1 when something failed.
+save_tree() {
+    st_dir=$1; st_name=$2; st_failed=0
+    register_embedded "$st_dir" "$st_name" || st_failed=1
+    st_nested=$(nested_repos "$st_dir")
+    while IFS="$tab" read -r st_parent st_path; do
+        [ -n "$st_parent" ] || continue
+        st_full=$st_parent/$st_path
+        register_embedded "$st_full" "$st_name/${st_full#"$st_dir"/}" || st_failed=1
+    done <<EOF
+$st_nested
+EOF
+    st_nested=$(nested_repos "$st_dir")                     # (again: what was just added is nested too)
+    while IFS="$tab" read -r st_parent st_path; do
+        [ -n "$st_parent" ] || continue
+        st_full=$st_parent/$st_path
+        commit_repo "$st_full" "$st_name/${st_full#"$st_dir"/}" 1 "$st_parent" "$st_path" || st_failed=1
+    done <<EOF
+$st_nested
+EOF
+    commit_repo "$st_dir" "$st_name" 0 || st_failed=1
+    return $st_failed
 }
 
 # Commits what is not committed in the projects (all of the projects folder, or the ones named), one commit each, with the message in
-# CURSUS_MESSAGE ("Update"). Does not push: save does, after this.
+# CURSUS_MESSAGE ("Update"), and in the repositories nested in them (see save_tree). Does not push the projects: save does, after this.
 commit_projects() {
     command -v git >/dev/null || die "git is not installed"
     list=$(select_projects "$@") || exit 1
@@ -359,13 +529,15 @@ commit_projects() {
 $list
 EOF
     message=${CURSUS_MESSAGE:-Update}
+    [ -n "$tmp" ] || tmp=$(mktemp -d "${TMPDIR:-/tmp}/cursus.XXXXXX") || exit 1
     committed=0
     cfailed=0
     for name in "$@"; do
-        commit_project "$name" || cfailed=$((cfailed + 1))
+        [ -e "$projects/$name/.git" ] || continue           # (push says it: skip ... not a git repository)
+        save_tree "$projects/$name" "$name" || cfailed=$((cfailed + 1))
     done
     [ "$committed" -eq 0 ] || echo "cursus: committed $committed project(s)"
-    [ "$cfailed" -eq 0 ] || { echo "cursus: $cfailed project(s) could not be committed, see above" >&2; return 1; }
+    [ "$cfailed" -eq 0 ] || { echo "cursus: $cfailed project(s) could not be saved, see above" >&2; return 1; }
 }
 
 # Pushes the projects to their own GitHub repos (the current branch of each; never a force push), so that sort and update, which

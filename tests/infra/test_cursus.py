@@ -540,7 +540,7 @@ def test_a_commit_that_fails_is_reported_and_the_others_are_still_committed_and_
     messy(nm, a="a")
     code, out = world.run("save")
     assert code == 1 and "fail libft: not committed:" in out and "the changes stay staged" in out
-    assert "commit nm: 1 file(s)" in out and "push nm: 1 commit(s)" in out and "1 project(s) could not be committed" in out
+    assert "commit nm: 1 file(s)" in out and "push nm: 1 commit(s)" in out and "1 project(s) could not be saved" in out
     assert git("rev-parse", "main", cwd=world.remote("nm")) == git("rev-parse", "HEAD", cwd=nm)
 
 
@@ -566,15 +566,117 @@ def submodule_world(world):
     return parent, parent / "libft"
 
 
-def test_a_submodule_with_changes_of_its_own_is_left_alone_and_the_project_is_committed_without_it(world):
-    parent, sub = submodule_world(world)
+def test_a_submodule_with_changes_of_its_own_is_committed_and_pushed_first_and_the_project_records_it(world):
+    parent, sub = submodule_world(world)                                                  # (git leaves a submodule on a detached HEAD)
     messy(sub, wip="work in progress in libft")
     messy(parent, mine="mine")
     code, out = world.run("save")
     assert code == 0, out
-    assert "note push_swap/libft: has uncommitted changes of its own, not committed here" in out and "commit push_swap: 1 file(s): mine.txt" in out
-    assert git("status", "--porcelain", cwd=sub) == "?? wip.txt"                          # still there, uncommitted
-    assert git("rev-parse", "main", cwd=world.remote("push_swap")) == git("rev-parse", "HEAD", cwd=parent)
+    assert "commit push_swap/libft: 1 file(s): wip.txt" in out and "push push_swap/libft: to main" in out
+    assert "commit push_swap: 2 file(s): libft mine.txt" in out and "note" not in out
+    assert out.index("commit push_swap/libft") < out.index("commit push_swap:")           # the submodule first: the project records its new commit
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == git("rev-parse", "HEAD", cwd=sub)
+    assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == git("rev-parse", "HEAD", cwd=sub)
+    assert git("status", "--porcelain", cwd=parent) == ""
+    code, out = world.run("save")
+    assert code == 0 and "commit " not in out and "push push_swap/libft" not in out      # nothing is done twice
+
+
+def test_a_submodule_that_is_on_a_branch_is_pushed_with_it(world):
+    parent, sub = submodule_world(world)
+    git("checkout", "-q", "main", cwd=sub)
+    messy(sub, wip="x")
+    code, out = world.run("save")
+    assert code == 0 and "push push_swap/libft: to main" in out, out
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == git("rev-parse", "HEAD", cwd=sub)
+
+
+def test_a_detached_submodule_is_pushed_to_the_branch_gitmodules_says_it_follows(world):
+    world.project("push_swap"), world.project("libft")
+    git("branch", "dev", "main", cwd=world.remote("libft"))
+    with_submodule(world, "push_swap", "libft")
+    work = world.base / "work" / "push_swap"
+    git("config", "-f", ".gitmodules", "submodule.libft.branch", "dev", cwd=work)
+    git("add", ".gitmodules", cwd=work)
+    git("commit", "-q", "-m", "follow dev", cwd=work)
+    git("push", "-q", "origin", "main", cwd=work)
+    parent = world.local("push_swap")
+    git("submodule", "update", "--init", cwd=parent)
+    sub = parent / "libft"
+    main_before = git("rev-parse", "main", cwd=world.remote("libft"))
+    messy(sub, wip="x")
+    code, out = world.run("save")
+    assert code == 0 and "push push_swap/libft: to dev" in out, out
+    assert git("rev-parse", "dev", cwd=world.remote("libft")) == git("rev-parse", "HEAD", cwd=sub)
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == main_before             # the other branch is not touched
+
+
+def test_a_copy_that_is_behind_whose_changes_github_already_has_is_moved_to_the_newest_commit_not_committed_again(world):
+    """The same repository saved from another project (ft_ssl_md5 inside ft_ssl_des, and ft_ssl_md5 itself): a second commit of the same work would be refused."""
+    parent, sub = submodule_world(world)
+    newer = world.commit("libft", "newer")                                                 # GitHub moved on...
+    messy(sub, newer="newer")                                                              # ...with exactly the file this copy has uncommitted
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "move push_swap/libft: GitHub already has these 1 change(s): moved to" in out and "commit push_swap/libft" not in out
+    assert git("rev-parse", "HEAD", cwd=sub) == newer and git("status", "--porcelain", cwd=sub) == ""
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == newer                    # nothing new was pushed to it
+    assert "commit push_swap: 1 file(s): libft" in out
+    assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == newer
+
+
+def test_a_mode_change_that_github_already_has_counts_too(world):
+    parent, sub = submodule_world(world)
+    work = world.base / "work" / "libft"
+    git("update-index", "--chmod=+x", "first.txt", cwd=work)
+    git("commit", "-q", "-m", "make it executable", cwd=work)
+    git("push", "-q", "origin", "main", cwd=work)
+    newer = git("rev-parse", "HEAD", cwd=work)
+    (sub / "first.txt").chmod(0o755)
+    code, out = world.run("save")
+    assert code == 0 and "move push_swap/libft: GitHub already has these 1 change(s)" in out, out
+    assert git("rev-parse", "HEAD", cwd=sub) == newer
+
+
+def test_a_copy_that_is_behind_with_changes_that_github_does_not_have_is_reported_and_left_exactly_as_it_is(world):
+    parent, sub = submodule_world(world)
+    recorded = git("rev-parse", "HEAD", cwd=sub)
+    world.commit("libft", "newer")
+    messy(sub, mine="my own work")
+    code, out = world.run("save")
+    assert code == 1, out
+    assert "fail push_swap/libft: is behind main of its origin and its changes are not in it: update this copy first" in out
+    assert git("rev-parse", "HEAD", cwd=sub) == recorded and git("status", "--porcelain", cwd=sub) == "?? mine.txt"
+    assert "commit push_swap/libft" not in out and "push push_swap/libft" not in out
+
+
+def test_a_chain_of_submodules_is_saved_from_the_innermost_out(world):
+    for name in ("leaf", "mid", "app"):
+        world.project(name)
+    with_submodule(world, "mid", "leaf")
+    with_submodule(world, "app", "mid")
+    app = world.local("app")
+    git("submodule", "update", "--init", "--recursive", cwd=app)
+    leaf = app / "mid" / "leaf"
+    messy(leaf, wip="x")
+    code, out = world.run("save")
+    assert code == 0, out
+    assert out.index("commit app/mid/leaf") < out.index("commit app/mid:") < out.index("commit app:")
+    assert out.index("push app/mid/leaf") < out.index("push app/mid:") < out.index("push app:")
+    assert git("rev-parse", "main", cwd=world.remote("leaf")) == git("rev-parse", "HEAD", cwd=leaf)
+    assert git("rev-parse", "HEAD:leaf", cwd=world.remote("mid")) == git("rev-parse", "HEAD", cwd=leaf)
+    assert git("rev-parse", "HEAD:mid", cwd=world.remote("app")) == git("rev-parse", "HEAD", cwd=app / "mid")
+
+
+def test_a_dry_run_touches_no_submodule_but_says_what_it_would_do(world):
+    parent, sub = submodule_world(world)
+    messy(sub, wip="x")
+    world.commit("libft", "newer")
+    head, tip = git("rev-parse", "HEAD", cwd=sub), git("rev-parse", "main", cwd=world.remote("libft"))
+    code, out = world.run("save", CURSUS_DRY_RUN="1")
+    assert code == 1 and "fail push_swap/libft: is behind main" in out                       # (it would fail, and says so, before doing anything)
+    assert git("rev-parse", "HEAD", cwd=sub) == head and git("status", "--porcelain", cwd=sub) == "?? wip.txt"
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == tip
 
 
 def test_a_submodule_moved_to_a_commit_github_has_is_recorded_by_the_project(world):
@@ -602,18 +704,48 @@ def test_a_submodule_at_a_commit_github_does_not_have_is_never_recorded_because_
     assert code == 0 and "commit push_swap" not in out and "cursus: committed" not in out and "skip push_swap/libft" in out
 
 
-def test_a_git_repository_inside_a_project_that_is_not_one_of_its_submodules_is_not_committed_as_an_embedded_repository(world):
+def clone_into(world, repo, name, where):
+    git("clone", "-q", str(world.remote(name)), str(repo / where), cwd=world.base)       # cloned by hand, never `submodule add`ed
+    return repo / where
+
+
+def test_a_git_repository_that_git_does_not_know_becomes_a_submodule_not_an_embedded_repository(world):
     world.project("cpp00"), world.project("cpp_utils")
     repo = world.local("cpp00")
-    git("clone", "-q", str(world.remote("cpp_utils")), str(repo / "eval_helper" / "cpp_utils"), cwd=world.base)       # cloned by hand, never `submodule add`ed
+    clone_into(world, repo, "cpp_utils", "eval_helper/cpp_utils")
     code, out = world.run("save")
     assert code == 0, out
-    assert "skip cpp00/eval_helper/cpp_utils: is a git repository that is not a submodule of cpp00" in out and "commit cpp00" not in out
+    assert "add  cpp00: eval_helper/cpp_utils as a submodule" in out and "commit cpp00: 2 file(s): .gitmodules eval_helper/cpp_utils" in out
+    on_github = git("ls-tree", "-r", "main", cwd=world.remote("cpp00"))
+    assert "160000 commit " in on_github and "eval_helper/cpp_utils" in on_github
+    assert git("config", "-f", ".gitmodules", "submodule.eval_helper/cpp_utils.url", cwd=repo) == str(world.remote("cpp_utils"))
+    code, out = world.run("save")
+    assert code == 0 and "add " not in out and "commit cpp00" not in out                # done once
+
+
+def test_a_git_repository_that_cannot_be_recorded_is_left_out_and_says_why(world):
+    world.project("cpp00"), world.project("cpp_utils")
+    repo = world.local("cpp00")
+    nowhere = clone_into(world, repo, "cpp_utils", "eval_helper/no_origin")
+    git("remote", "remove", "origin", cwd=nowhere)
+    ahead = clone_into(world, repo, "cpp_utils", "eval_helper/ahead")
+    git("commit", "-q", "--allow-empty", "-m", "only here", cwd=ahead)
     messy(repo, mine="mine")
     code, out = world.run("save")
-    assert code == 0 and "commit cpp00: 1 file(s): mine.txt" in out, out
+    assert code == 0, out
+    assert "skip cpp00/eval_helper/no_origin: is a git repository that git does not know, and it has no origin" in out
+    assert "skip cpp00/eval_helper/ahead: is a git repository that git does not know, at a commit GitHub does not have" in out
+    assert "commit cpp00: 1 file(s): mine.txt" in out
     assert git("ls-tree", "-r", "--name-only", "main", cwd=world.remote("cpp00")).split() == ["first.txt", "mine.txt"]
-    assert git("ls-files", "--stage", cwd=repo).count("160000") == 0
+
+
+def test_a_dry_run_does_not_add_the_submodule_but_says_it_would(world):
+    world.project("cpp00"), world.project("cpp_utils")
+    repo = world.local("cpp00")
+    clone_into(world, repo, "cpp_utils", "eval_helper/cpp_utils")
+    code, out = world.run("save", CURSUS_DRY_RUN="1")
+    assert code == 0 and "dry  cpp00: would add eval_helper/cpp_utils as a submodule" in out, out
+    assert not (repo / ".gitmodules").exists() and "?? eval_helper/" in git("status", "--porcelain", cwd=repo)
 
 
 def run_make_update(world, *args, **env):

@@ -155,8 +155,9 @@ refresh:
 
 # Publishes your work on the projects in one go: commits what is not committed in each project of ./projects (git add -A, so new files that are
 # not ignored too; one commit each), pushes it to the project's own GitHub repo (never forced), then records the new commits in 42Cursus
-# (`cursus-update`). It stops before 42Cursus if a commit or a push failed. Nothing of a project's own submodules (libft inside push_swap) is
-# committed from here: one with changes of its own is its own project's work, and one at a commit GitHub does not have is left out.
+# (`cursus-update`). It stops before 42Cursus if a commit or a push failed. A project's own submodules (libft inside push_swap) that have
+# changes are committed and pushed first, the innermost first, so that the project records their new commits; one at a commit GitHub does not
+# have is never recorded, and a git repository that git does not know (eval_helper/cpp_utils) is added as a submodule.
 #   make update                      every project that has something to commit or push
 #   make update ONLY="libft nm"      ...or only these (`ONLY=cpp-modules` or `ONLY=cpp-modules/cpp00` for those of a group)
 #   make update MSG="fix the norm"   the commit message ("Update" by default; the same one in every project)
