@@ -104,3 +104,55 @@ def test_make_readme_runs_the_script_on_the_projects_folder_and_takes_arguments(
     assert "scripts/readme/use-of-ai.py ./projects --dry-run" in out.stdout
     other = subprocess.run(["make", "-n", "readme", "PROJECTS_DIR=/somewhere"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert "use-of-ai.py /somewhere" in other.stdout
+
+
+# ---------------------------------------------------------------- a project that has no paragraph yet gets it
+
+
+def test_a_project_readme_without_the_paragraph_gets_it_after_its_last_line(tmp_path):
+    new = put(tmp_path, "libasm/README.md", "# libasm\n\nSome text.\n")
+    done = run(tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert new.read_text() == f"# libasm\n\nSome text.\n\n{TEXT}\n"
+    assert "added:" in done.stdout and "1 project README(s) without it got one" in done.stdout
+    again = run(tmp_path)
+    assert new.read_text() == f"# libasm\n\nSome text.\n\n{TEXT}\n" and "added:" not in again.stdout        # once
+
+
+def test_it_goes_at_the_end_of_the_resources_section_before_the_next_heading(tmp_path):
+    new = put(tmp_path, "proj/README.md", "# P\n\n## Resources\n\n- a\n- b\n\n\n## Notes\n\ntext\n")
+    run(tmp_path)
+    assert new.read_text() == f"# P\n\n## Resources\n\n- a\n- b\n\n{TEXT}\n\n## Notes\n\ntext\n"
+    last = put(tmp_path, "other/README.md", "# O\n\n## Resources\n\n- a\n")
+    run(tmp_path)
+    assert last.read_text() == f"# O\n\n## Resources\n\n- a\n\n{TEXT}\n"
+    fenced = put(tmp_path, "fenced/README.md", "# F\n\n```\n## Resources\n```\n\ntext\n")                       # a heading in a code block is not one
+    run(tmp_path)
+    assert fenced.read_text() == f"# F\n\n```\n## Resources\n```\n\ntext\n\n{TEXT}\n"
+
+
+def test_only_the_readme_of_a_project_is_given_it_not_what_a_project_holds(tmp_path):
+    group = put(tmp_path, "cpp-modules/cpp00/README.md", "# cpp00\n")                       # a group without a README of its own: its folders are projects
+    held = [put(tmp_path, "proj/libs/libft/README.md", "# libft\n"), put(tmp_path, "proj/eval_helper/x/README.md", "# x\n"),
+            put(tmp_path, "proj/website/README.md", "# site\n"), put(tmp_path, "README.md", "# top\n"),
+            put(tmp_path, "proj/README.md", f"# proj\n\n{TEXT}\n")]
+    inside = put(tmp_path, "B/B_code/README.md", "# B_code\n")                               # B has a README: B_code is something B holds
+    put(tmp_path, "B/README.md", f"# B\n\n{TEXT}\n")
+    done = run(tmp_path)
+    assert group.read_text() == f"# cpp00\n\n{TEXT}\n"
+    assert [p.read_text() for p in held[:4]] == ["# libft\n", "# x\n", "# site\n", "# top\n"] and inside.read_text() == "# B_code\n"
+    assert "1 project README(s) without it got one" in done.stdout
+
+
+def test_a_dry_run_says_which_project_would_get_it_and_writes_nothing(tmp_path):
+    new = put(tmp_path, "libasm/README.md", "# libasm\n")
+    done = run(tmp_path, "--dry-run")
+    assert new.read_text() == "# libasm\n" and "would add:" in done.stdout and "would get one" in done.stdout
+
+
+def test_line_endings_and_a_missing_final_newline_are_kept_when_it_is_added(tmp_path):
+    crlf = put(tmp_path, "a/README.md", "# A\r\n\r\ntext\r\n")
+    bare = put(tmp_path, "b/README.md", "# B\n\ntext")
+    run(tmp_path)
+    assert crlf.read_bytes() == f"# A\r\n\r\ntext\r\n\r\n{TEXT}\r\n".encode()
+    assert bare.read_text() == f"# B\n\ntext\n\n{TEXT}\n"

@@ -393,6 +393,31 @@ EOF
     return $re_failed
 }
 
+# Brings the repository at $1 onto commit $2, which GitHub has and it has not (the same repository was pushed from another project):
+# when its work is the same as that commit's (same tree) it just moves there; otherwise its own commits are rebased on it. A conflict
+# leaves it exactly as it was (the rebase is aborted) and returns 1. Never forces anything.
+catch_up() {
+    if [ "$(git -C "$1" rev-parse 'HEAD^{tree}' 2>/dev/null)" = "$(git -C "$1" rev-parse "$2^{tree}" 2>/dev/null)" ]; then
+        git -C "$1" reset -q --hard "$2" </dev/null 2>/dev/null
+    else
+        git -C "$1" rebase -q "$2" </dev/null >/dev/null 2>&1 || { git -C "$1" rebase --abort >/dev/null 2>&1; return 1; }
+    fi
+}
+
+# Succeeds when the output $1 of a push says GitHub has commits the repository has not.
+rejected() {
+    case $1 in *"fetch first"* | *"non-fast-forward"* | *"Updates were rejected"* | *"rejected"*) return 0 ;; esac
+    return 1
+}
+
+# Prints the owner of the GitHub address $1 (git@github.com:Rodolfo9898/libft.git, https://github.com/Rodolfo9898/libft -> Rodolfo9898).
+owner_of() {
+    ow_url=${1%/}
+    ow_url=${ow_url%.git}
+    ow_url=${ow_url%[/:]*}
+    printf '%s' "${ow_url##*[/:]}"
+}
+
 # Pushes the commit a repository nested in a project is at ($1: its folder, $2: its name as shown, $3 and $4: the repository that holds
 # it and its path there): the branch it is on, or, on a detached HEAD (how git leaves a submodule), the branch it follows. Never forced.
 publish_nested() {
@@ -404,12 +429,43 @@ publish_nested() {
         [ -n "$pn_where" ] || { echo "fail $2: not pushed: it is on no branch and I cannot tell which branch of its origin it follows" >&2; return 1; }
         pn_args="push origin HEAD:refs/heads/$pn_where"
     fi
-    if pn_out=$(git -C "$1" $pn_args 2>&1 </dev/null); then
-        echo "push $2: to $pn_where"
+    pn_note=
+    pn_out=$(git -C "$1" $pn_args 2>&1 </dev/null) || {
+        # GitHub has commits this copy has not (the same repository, pushed from another project): catch up with them, and push again
+        if rejected "$pn_out" && git -C "$1" fetch -q origin 2>/dev/null </dev/null; then
+            pn_up=refs/remotes/origin/$pn_where
+            if catch_up "$1" "$pn_up"; then
+                pn_note=" (after catching up with GitHub)"
+                pn_out=$(git -C "$1" $pn_args 2>&1 </dev/null) && pn_out=
+            fi
+        fi
+        [ -z "$pn_out" ] || pn_out="ERR$pn_out"
+    }
+    case $pn_out in
+        ERR*) echo "fail $2: not pushed: $(printf '%s' "${pn_out#ERR}" | tail -n 1) (never forced; it could not be rebased on what GitHub has)" >&2; return 1 ;;
+        *) echo "push $2: to $pn_where$pn_note" ;;
+    esac
+}
+
+# Pushes the commits a repository nested in a project has made that GitHub does not have yet (a push that failed before, or a commit made by
+# hand); on a detached HEAD only when no branch of its origin holds the commit. $1: its folder, $2: shown as, $3 and $4: holder and path.
+publish_pending() {
+    git -C "$1" remote get-url origin >/dev/null 2>&1 || return 0
+    if git -C "$1" symbolic-ref -q HEAD >/dev/null 2>&1; then
+        pp_ref=$(git -C "$1" rev-parse -q --verify '@{u}' 2>/dev/null)
     else
-        echo "fail $2: not pushed: $(printf '%s' "$pn_out" | tail -n 1) (never forced; GitHub has commits this copy does not)" >&2
-        return 1
+        [ -z "$(git -C "$1" branch -r --contains HEAD 2>/dev/null)" ] || return 0
+        pp_branch=$(follow_branch "$3" "$4")
+        pp_ref=
+        [ -z "$pp_branch" ] || pp_ref=$(git -C "$1" rev-parse -q --verify "refs/remotes/origin/$pp_branch" 2>/dev/null)
     fi
+    [ -n "$pp_ref" ] || return 0
+    [ "$(git -C "$1" rev-list --count "$pp_ref..HEAD" 2>/dev/null)" -gt 0 ] 2>/dev/null || return 0
+    if [ "$dry" -eq 1 ]; then
+        echo "dry  $2: would push the commit(s) GitHub does not have"
+        return 0
+    fi
+    publish_nested "$1" "$2" "$3" "$4"
 }
 
 # Commits what is not committed yet in the repository at $1 (shown as $2): everything `git add -A` sees, so new files that are not ignored
@@ -447,13 +503,31 @@ EOF
 $embedded
 EOF
     changes=$(git -C "$cr_dir" status --porcelain --untracked-files=all --ignore-submodules=dirty -- "$@" 2>/dev/null)
-    [ -n "$changes" ] || return 0
+    if [ -z "$changes" ]; then
+        [ "$cr_nested" -eq 0 ] || publish_pending "$cr_dir" "$cr_label" "$cr_parent" "$cr_path"
+        return $?
+    fi
     count=$(printf '%s\n' "$changes" | wc -l | tr -d ' ')
     shown=$(printf '%s\n' "$changes" | cut -c4- | head -n 5 | tr '\n' ' ')
     [ "$count" -le 5 ] || shown="$shown... and $((count - 5)) more"
     git -C "$cr_dir" remote get-url origin >/dev/null 2>&1 || { echo "skip $cr_label: $count uncommitted file(s), but no origin remote to push to: not committed"; return 0; }
     if [ "$cr_nested" -eq 0 ]; then
         git -C "$cr_dir" symbolic-ref -q HEAD >/dev/null 2>&1 || { echo "skip $cr_label: $count uncommitted file(s), but not on a branch (detached HEAD): not committed"; return 0; }
+        # The same repository saved from another project (libft inside push_swap) was pushed first: if this project is behind it and its
+        # changes are all in that commit already, committing them again would make a second commit that GitHub refuses. Move to it instead.
+        if git -C "$cr_dir" fetch -q origin 2>/dev/null </dev/null; then
+            cr_up=$(git -C "$cr_dir" rev-parse -q --verify '@{u}' 2>/dev/null)
+            if [ -n "$cr_up" ] && [ "$(git -C "$cr_dir" rev-parse HEAD)" != "$cr_up" ] && git -C "$cr_dir" merge-base --is-ancestor HEAD "$cr_up" 2>/dev/null \
+                && already_upstream "$cr_dir" "$cr_up" "$changes"; then
+                if [ "$dry" -eq 1 ]; then
+                    echo "dry  $cr_label: GitHub already has these $count change(s): would move to $(printf '%.7s' "$cr_up") instead of committing"
+                else
+                    git -C "$cr_dir" reset -q --hard "$cr_up" 2>/dev/null </dev/null || { echo "fail $cr_label: could not move to $(printf '%.7s' "$cr_up")" >&2; return 1; }
+                    echo "move $cr_label: GitHub already has these $count change(s): moved to $(printf '%.7s' "$cr_up") instead of committing"
+                fi
+                return 0
+            fi
+        fi
     else
         git -C "$cr_dir" fetch -q origin 2>/dev/null </dev/null || { echo "fail $cr_label: could not fetch its origin (network, or the ssh key?): not committed" >&2; return 1; }
         if ! git -C "$cr_dir" symbolic-ref -q HEAD >/dev/null 2>&1; then              # a detached HEAD: it must be at what its branch has
@@ -471,8 +545,31 @@ EOF
                     fi
                     return 0
                 fi
-                echo "fail $cr_label: is behind $cr_branch of its origin and its changes are not in it: update this copy first (git pull in it, or run this again once the project it comes from is pushed); nothing was changed" >&2
-                return 1
+                if git -C "$cr_dir" merge-base --is-ancestor HEAD "$cr_tip" 2>/dev/null; then
+                    # behind, with changes of its own: put them on the newest commit (they stay if that cannot be done cleanly)
+                    if [ "$dry" -eq 1 ]; then
+                        echo "dry  $cr_label: is behind $cr_branch: would carry its $count change(s) to $(printf '%.7s' "$cr_tip") and commit them"
+                    else
+                        cr_orig=$(git -C "$cr_dir" rev-parse HEAD)
+                        if git -C "$cr_dir" stash push -u -q </dev/null >/dev/null 2>&1 && git -C "$cr_dir" checkout -q --detach "$cr_tip" </dev/null 2>/dev/null \
+                            && git -C "$cr_dir" stash pop -q </dev/null >/dev/null 2>&1; then
+                            echo "move $cr_label: was behind $cr_branch: moved to $(printf '%.7s' "$cr_tip") with its changes"
+                            changes=$(git -C "$cr_dir" status --porcelain --untracked-files=all --ignore-submodules=dirty -- "$@" 2>/dev/null)
+                            [ -n "$changes" ] || return 0                                  # (the newest commit had them already: nothing is left to commit)
+                            count=$(printf '%s\n' "$changes" | wc -l | tr -d ' ')
+                            shown=$(printf '%s\n' "$changes" | cut -c4- | head -n 5 | tr '\n' ' ')
+                        else
+                            git -C "$cr_dir" reset -q --hard </dev/null >/dev/null 2>&1
+                            git -C "$cr_dir" checkout -q -f --detach "$cr_orig" </dev/null >/dev/null 2>&1
+                            git -C "$cr_dir" stash pop -q </dev/null >/dev/null 2>&1
+                            echo "fail $cr_label: is behind $cr_branch and its changes do not apply to the newest commit: update this copy by hand (git pull in it); nothing was changed" >&2
+                            return 1
+                        fi
+                    fi
+                else
+                    echo "fail $cr_label: is at a commit that is not on $cr_branch of its origin: nothing was changed" >&2
+                    return 1
+                fi
             fi
         fi
     fi
@@ -489,6 +586,36 @@ EOF
         return 1
     fi
     [ "$cr_nested" -eq 0 ] || publish_nested "$cr_dir" "$cr_label" "$cr_parent" "$cr_path"
+}
+
+# Moves the repository nested at $1 (shown as $2, held by $3 at path $4) to the newest commit of the branch it follows, when it is yours (the
+# same GitHub owner as the repository that holds it: a third-party library such as raylib stays at the commit the project was built
+# with), has nothing uncommitted, and the newest commit is ahead of it. The holder then records the new commit.
+follow_latest() {
+    fl_dir=$1; fl_label=$2; fl_parent=$3; fl_path=$4
+    [ -z "$(git -C "$fl_dir" status --porcelain 2>/dev/null)" ] || return 0
+    fl_mine=$(git -C "$fl_dir" remote get-url origin 2>/dev/null)
+    fl_hold=$(git -C "$fl_parent" remote get-url origin 2>/dev/null)
+    [ -n "$fl_mine" ] && [ -n "$fl_hold" ] && [ "$(owner_of "$fl_mine")" = "$(owner_of "$fl_hold")" ] || return 0
+    git -C "$fl_dir" fetch -q origin 2>/dev/null </dev/null || { echo "note $fl_label: could not fetch its origin, not checked for a newer commit"; return 0; }
+    if git -C "$fl_dir" symbolic-ref -q HEAD >/dev/null 2>&1; then
+        fl_tip=$(git -C "$fl_dir" rev-parse -q --verify '@{u}' 2>/dev/null)
+    else
+        fl_branch=$(follow_branch "$fl_parent" "$fl_path")
+        fl_tip=
+        [ -z "$fl_branch" ] || fl_tip=$(git -C "$fl_dir" rev-parse -q --verify "refs/remotes/origin/$fl_branch" 2>/dev/null)
+    fi
+    fl_head=$(git -C "$fl_dir" rev-parse HEAD)
+    [ -n "$fl_tip" ] && [ "$fl_head" != "$fl_tip" ] && git -C "$fl_dir" merge-base --is-ancestor HEAD "$fl_tip" 2>/dev/null || return 0
+    if [ "$dry" -eq 1 ]; then
+        echo "dry  $fl_label: would move to the newest commit: $(printf '%.7s' "$fl_head") -> $(printf '%.7s' "$fl_tip")"
+    elif git -C "$fl_dir" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "$fl_dir" merge -q --ff-only "$fl_tip" </dev/null >/dev/null 2>&1 \
+        || { ! git -C "$fl_dir" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "$fl_dir" checkout -q --detach "$fl_tip" </dev/null 2>/dev/null; }; then
+        echo "up   $fl_label: $(printf '%.7s' "$fl_head") -> $(printf '%.7s' "$fl_tip")"
+    else
+        echo "fail $fl_label: could not move to the newest commit $(printf '%.7s' "$fl_tip")" >&2
+        return 1
+    fi
 }
 
 # Saves project $1 (its folder, shown as $2): the git repositories it holds that git does not know become submodules, then every
@@ -510,6 +637,7 @@ EOF
         [ -n "$st_parent" ] || continue
         st_full=$st_parent/$st_path
         commit_repo "$st_full" "$st_name/${st_full#"$st_dir"/}" 1 "$st_parent" "$st_path" || st_failed=1
+        follow_latest "$st_full" "$st_name/${st_full#"$st_dir"/}" "$st_parent" "$st_path" || st_failed=1
     done <<EOF
 $st_nested
 EOF
@@ -518,7 +646,7 @@ EOF
 }
 
 # Commits what is not committed in the projects (all of the projects folder, or the ones named), one commit each, with the message in
-# CURSUS_MESSAGE ("Update"), and in the repositories nested in them (see save_tree). Does not push the projects: save does, after this.
+# CURSUS_MESSAGE ("Update"), and in the repositories nested in them (see save_tree). Pushes each project right after it when push_after is set (save).
 commit_projects() {
     command -v git >/dev/null || die "git is not installed"
     list=$(select_projects "$@") || exit 1
@@ -533,11 +661,57 @@ EOF
     committed=0
     cfailed=0
     for name in "$@"; do
-        [ -e "$projects/$name/.git" ] || continue           # (push says it: skip ... not a git repository)
-        save_tree "$projects/$name" "$name" || cfailed=$((cfailed + 1))
+        if [ -e "$projects/$name/.git" ]; then              # (otherwise push_one says it: skip ... not a git repository)
+            save_tree "$projects/$name" "$name" || cfailed=$((cfailed + 1))
+        fi
+        # save pushes each project as soon as it is saved: the same repository nested in a later project, or a project of its own, then
+        # finds the new commit on GitHub and follows it, instead of making a second commit of the same work that GitHub would refuse.
+        [ -z "${push_after:-}" ] || push_one "$name"
     done
     [ "$committed" -eq 0 ] || echo "cursus: committed $committed project(s)"
     [ "$cfailed" -eq 0 ] || { echo "cursus: $cfailed project(s) could not be saved, see above" >&2; return 1; }
+}
+
+# Pushes project $1 to its own GitHub repo (the current branch; never a force push). Counts in pushed and failed.
+push_one() {
+    name=$1
+    p=$projects/$name
+    [ -e "$p/.git" ] || { echo "skip $name: not a git repository"; return 0; }
+    git -C "$p" remote get-url origin >/dev/null 2>&1 || { echo "skip $name: no origin remote to push to"; return 0; }
+    branch=$(git -C "$p" symbolic-ref -q --short HEAD) || { echo "skip $name: not on a branch (detached HEAD)"; return 0; }
+    if git -C "$p" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
+        count=$(git -C "$p" rev-list --count '@{u}..HEAD' 2>/dev/null)
+        how="push"
+    else
+        count=$(git -C "$p" rev-list --count HEAD --not --remotes=origin 2>/dev/null)     # a branch GitHub has not seen yet
+        how="push -u origin $branch"
+    fi
+    dirty=
+    [ -z "$(git -C "$p" status --porcelain 2>/dev/null)" ] || dirty=" (uncommitted changes are not pushed)"
+    if [ "${count:-0}" -eq 0 ]; then
+        echo "ok   $name: nothing to push$dirty"; return 0
+    fi
+    if [ "$dry" -eq 1 ]; then
+        echo "dry  $name: would push ${count:-0} commit(s) of $branch$dirty"; return 0
+    fi
+    out=$(git -C "$p" $how 2>&1 </dev/null) && ok=1 || ok=
+    if [ -z "$ok" ] && [ -n "${push_after:-}" ] && rejected "$out" && git -C "$p" fetch -q origin 2>/dev/null </dev/null \
+        && cu_up=$(git -C "$p" rev-parse -q --verify '@{u}' 2>/dev/null) && catch_up "$p" "$cu_up"; then
+        # (save only) GitHub has commits this project has not, the same repository pushed from another project: catch up, push again
+        count=$(git -C "$p" rev-list --count '@{u}..HEAD' 2>/dev/null)
+        if [ "${count:-0}" -eq 0 ]; then
+            echo "move $name: GitHub already has this work: moved to $(printf '%.7s' "$cu_up") instead of pushing$dirty"
+            return 0
+        fi
+        out=$(git -C "$p" $how 2>&1 </dev/null) && ok=1 && dirty="$dirty (after catching up with GitHub)"
+    fi
+    if [ -n "$ok" ]; then
+        echo "push $name: ${count:-0} commit(s) of $branch$dirty"
+        pushed=$((pushed + 1))
+    else
+        echo "fail $name: not pushed: $(printf '%s' "$out" | tail -n 1) (never forced; git pull first if GitHub has commits you do not)" >&2
+        failed=$((failed + 1))
+    fi
 }
 
 # Pushes the projects to their own GitHub repos (the current branch of each; never a force push), so that sort and update, which
@@ -554,32 +728,7 @@ EOF
     pushed=0
     failed=0
     for name in "$@"; do
-        p=$projects/$name
-        [ -e "$p/.git" ] || { echo "skip $name: not a git repository"; continue; }
-        git -C "$p" remote get-url origin >/dev/null 2>&1 || { echo "skip $name: no origin remote to push to"; continue; }
-        branch=$(git -C "$p" symbolic-ref -q --short HEAD) || { echo "skip $name: not on a branch (detached HEAD)"; continue; }
-        if git -C "$p" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
-            count=$(git -C "$p" rev-list --count '@{u}..HEAD' 2>/dev/null)
-            how="push"
-        else
-            count=$(git -C "$p" rev-list --count HEAD --not --remotes=origin 2>/dev/null)     # a branch GitHub has not seen yet
-            how="push -u origin $branch"
-        fi
-        dirty=
-        [ -z "$(git -C "$p" status --porcelain 2>/dev/null)" ] || dirty=" (uncommitted changes are not pushed)"
-        if [ "${count:-0}" -eq 0 ]; then
-            echo "ok   $name: nothing to push$dirty"; continue
-        fi
-        if [ "$dry" -eq 1 ]; then
-            echo "dry  $name: would push ${count:-0} commit(s) of $branch$dirty"; continue
-        fi
-        if out=$(git -C "$p" $how 2>&1); then
-            echo "push $name: ${count:-0} commit(s) of $branch$dirty"
-            pushed=$((pushed + 1))
-        else
-            echo "fail $name: not pushed: $(printf '%s' "$out" | tail -n 1) (never forced; git pull first if GitHub has commits you do not)" >&2
-            failed=$((failed + 1))
-        fi
+        push_one "$name"
     done
     [ "$pushed" -eq 0 ] || echo "cursus: pushed $pushed project(s); run: make cursus-update   to record their new commits in $repo"
     [ "$failed" -eq 0 ] || die "$failed project(s) could not be pushed, see above"
@@ -700,8 +849,12 @@ case $cmd in
     push) push_projects "$@" ;;
     refresh) refresh_projects "$@" ;;
     save)
+        push_after=1
+        pushed=0
+        failed=0
         commit_projects "$@" || save_failed=1                   # (a project that could not be committed does not stop the others being pushed)
-        push_projects "$@"
+        [ "$pushed" -eq 0 ] || echo "cursus: pushed $pushed project(s); run: make cursus-update   to record their new commits in $repo"
+        [ "$failed" -eq 0 ] || die "$failed project(s) could not be pushed, see above"
         [ -z "${save_failed:-}" ] || exit 1 ;;
     sort)
         for o in "$@"; do

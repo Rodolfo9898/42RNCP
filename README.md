@@ -487,12 +487,23 @@ The usual round after working on projects is **`make update`**: it is `cursus-pu
   their new commits: each one that has changes is committed and pushed (to the branch it is on, or, on the detached HEAD git leaves
   a submodule on, to the branch `.gitmodules` says it follows, else the default branch of its `origin`), and then the project commits
   the new position. Four cases are worth knowing:
-  - A copy that is **behind** its origin whose changes **GitHub already has** (the same repository saved from another project:
-    `ft_ssl_md5` inside `ft_ssl_des`, after `ft_ssl_md5` itself was pushed) is not committed a second time, which GitHub would refuse:
-    it is moved to the newest commit (`move ...: GitHub already has these N change(s)`). Same content and same mode, or it is not done.
-  - A copy that is behind with changes GitHub does **not** have is reported and left exactly as it is (`fail ...: is behind main of its
-    origin and its changes are not in it`): run `git pull` in it first. If it is a copy of another project (`ft_ssl_rsa/libs/ft_ssl_des`
-    is `ft_ssl_des`), that project is pushed at the end of the same run, so running `make update` a second time moves it.
+  - A copy that is **behind** its origin whose changes **GitHub already has** is not committed a second time, which GitHub would
+    refuse: it is moved to the newest commit (`move ...: GitHub already has these N change(s)`). Same content and same mode, or it is
+    not done. This is what makes one run enough when the same repository exists several times (`libft` is a project of its own and
+    a submodule of a dozen others, `ft_ssl_md5` is nested in `ft_ssl_des` and `ft_ssl_rsa`): each project is **pushed as soon as it is
+    saved**, so whichever copy comes first is committed and pushed, and the others find that commit on GitHub and follow it. It applies
+    to the project's own folder as well as to a nested copy.
+  - A copy that is behind with changes GitHub does **not** have **carries them to the newest commit** (`move ...: was behind main`)
+    and commits them there. If they do not apply cleanly it is put back exactly as it was and says so (`fail ...: its changes do not
+    apply to the newest commit`): `git pull` it by hand.
+  - A push that GitHub **rejects** because it has newer commits (a commit left from an earlier run, the same work pushed from another
+    copy) is not an error any more: `save` catches up and pushes again. Commits with the same work as GitHub's are dropped
+    (`move ...: GitHub already has this work`); different ones are rebased on top of GitHub's. A conflict aborts the rebase, keeps the
+    commit and reports the failure. Nothing is ever forced. A submodule that has commits of its own that GitHub lacks (a failed
+    push, a commit made by hand) is pushed too.
+  - **Your own submodules are kept at their latest commit.** A submodule whose `origin` belongs to the same GitHub owner as the project
+    that holds it, with nothing uncommitted, is moved to the newest commit of the branch it follows (`up   ...: abc1234 -> def5678`),
+    and the project records it. A third-party submodule (`raylib`, by `raysan5`) stays at the commit the project was built with.
   - A submodule sitting at a commit GitHub does not have is never recorded (`skip push_swap/libft: ...`), because a clone of the project
     would fail on it.
   - A git repository that git does not know (an untracked clone such as `eval_helper/cpp_utils`) is added as a submodule with the
@@ -536,23 +547,46 @@ The usual round after working on projects is **`make update`**: it is `cursus-pu
   `CURSUS_PUSH` no longer exist. If you still have the old `../42Cursus` folder, check `git -C ../42Cursus status -sb` shows
   nothing ahead of `origin`, then delete it.
 
-## The "Use of AI." paragraph of the READMEs
+## The READMEs: the "Use of AI." paragraph and the hyperlinks of Resources (`make readme`)
 
-Every project's README ends with the same paragraph (42 asks you to say how you used AI). `make readme` goes through every
-README under `./projects` (`PROJECTS_DIR`), including those of the submodules inside a project (`libft`, `ft_printf`...), finds the
-paragraph that starts with `**Use of AI.**` (up to the next blank line, however many lines it has) and replaces it with:
+42 asks two things of a project's README, and `make readme` makes them true in every README under `./projects` (`PROJECTS_DIR`),
+including those of the submodules inside a project (`libft`, `ft_printf`...).
+
+**1. The same "Use of AI." paragraph** (`scripts/readme/use-of-ai.py`). The paragraph that starts with `**Use of AI.**` (up to the
+next blank line, however many lines it has) is replaced with:
 
 > **Use of AI.** An AI assistant (Claude) reviewed the finished project against the subject, pointed out failures and explained why
 > they did not match the subject, and proposed fixes.
 
+A README that already has exactly that text is not touched. A **project README that has none** (a project you just added) gets it, at
+the end of its `## Resources` section, or of the file when there is no such section. A project README is `<project>/README.md`, or
+`<group>/<project>/README.md` when the group (`cpp-modules`) has no README of its own; what a project holds (`libs/`, `eval_helper/`,
+a website) is only rewritten if it already has the paragraph, so a third-party library is never given one.
+
+**2. Hyperlinks in `## Resources`** (`scripts/readme/resources.py`). Every list entry of that section becomes a markdown link:
+
+| the entry has | it becomes |
+| --- | --- |
+| a bare URL: `- Default gateway - https://en.wikipedia.org/wiki/Default_gateway` (also `text: <url>`, the URL on the next line, `a - url ; b - url`) | `- [Default gateway](https://en.wikipedia.org/wiki/Default_gateway)`: your text, your URL |
+| `` `man 2 sigaction` ``, `` `strlen(3)` `` | a link to the page: man7.org (Linux man-pages, sections 2, 3, 4, 7), OpenBSD for `strlcpy`/`strlcat`, the OpenSSL docs for `openssl-*`, man.archlinux.org for programs |
+| `RFC 4648` | rfc-editor.org |
+| a book, paper or standard of the list `CURATED` in the script (FIPS, NIST, the dragon book, Knuth, the 42 Norm...) | its canonical address |
+| a link already | nothing: the command can be repeated |
+
+What has nothing public to link (a 42 subject PDF, a licence note) is listed at the end of the run: those entries still have no
+hyperlink, and you add one by hand if there is one. Only the Resources section is read: the other bullets of a README keep their bare
+URLs, and so does everything inside a code block.
+
 ```sh
-make readme                    # rewrite the READMEs
-make readme ARGS=--dry-run     # only list the ones that would change; a README with different wording is marked "(had other wording)"
+make readme                    # do both
+make readme ARGS=--dry-run     # only list what would change (a paragraph with other wording is marked "(had other wording)")
+make readme-links              # ask every link of the Resources sections for its page, and list the broken ones (needs internet)
 ```
 
-A README that already has exactly that text is not touched (the command can be repeated), one without the paragraph is left
-alone (nothing is added), and line endings are kept. It only edits files: each change is in the project's own repository, so
-commit it there and then run `make cursus-push`. The text is `TEXT` in `scripts/readme/use-of-ai.py`.
+The links that are not written by you (the man pages, the books) come from fixed patterns and a fixed list, not from a search, and
+nothing here has checked that they answer: run `make readme-links` on your computer after `make readme` (a site that refuses scripts is
+reported as "unsure", not "broken"). It only edits files: each change is in the project's own repository, so `make update` commits
+and pushes it. The paragraph is `TEXT` in `scripts/readme/use-of-ai.py`.
 
 ## Running the tests of a project after a clone: `make permission`
 

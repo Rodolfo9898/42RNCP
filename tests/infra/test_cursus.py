@@ -1,6 +1,7 @@
 """scripts/cursus/cursus.sh: bare repositories on disk stand in for GitHub; nothing here touches the real 42Cursus or the real projects."""
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -638,16 +639,31 @@ def test_a_mode_change_that_github_already_has_counts_too(world):
     assert git("rev-parse", "HEAD", cwd=sub) == newer
 
 
-def test_a_copy_that_is_behind_with_changes_that_github_does_not_have_is_reported_and_left_exactly_as_it_is(world):
+def test_a_copy_that_is_behind_carries_its_own_changes_to_the_newest_commit_and_they_are_pushed(world):
     parent, sub = submodule_world(world)
-    recorded = git("rev-parse", "HEAD", cwd=sub)
-    world.commit("libft", "newer")
+    world.commit("libft", "newer")                                                         # GitHub moved on, with a file this copy does not have
+    newer = git("rev-parse", "main", cwd=world.remote("libft"))
     messy(sub, mine="my own work")
     code, out = world.run("save")
-    assert code == 1, out
-    assert "fail push_swap/libft: is behind main of its origin and its changes are not in it: update this copy first" in out
-    assert git("rev-parse", "HEAD", cwd=sub) == recorded and git("status", "--porcelain", cwd=sub) == "?? mine.txt"
-    assert "commit push_swap/libft" not in out and "push push_swap/libft" not in out
+    assert code == 0, out
+    assert "move push_swap/libft: was behind main: moved to" in out and "commit push_swap/libft: 1 file(s): mine.txt" in out
+    assert git("rev-parse", "HEAD~1", cwd=sub) == newer and (sub / "newer.txt").exists()   # on top of the newest commit
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == git("rev-parse", "HEAD", cwd=sub)
+    assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == git("rev-parse", "HEAD", cwd=sub)
+
+
+def test_a_copy_whose_changes_do_not_apply_to_the_newest_commit_is_left_exactly_as_it_is(world):
+    parent, sub = submodule_world(world)
+    recorded = git("rev-parse", "HEAD", cwd=sub)
+    work = world.base / "work" / "libft"
+    (work / "first.txt").write_text("theirs")                                              # the newest commit changes the very file...
+    git("commit", "-qam", "theirs", cwd=work)
+    git("push", "-q", "origin", "main", cwd=work)
+    (sub / "first.txt").write_text("mine")                                                 # ...that this copy changed too, differently
+    code, out = world.run("save")
+    assert code == 1 and "fail push_swap/libft: is behind main and its changes do not apply to the newest commit" in out, out
+    assert git("rev-parse", "HEAD", cwd=sub) == recorded and (sub / "first.txt").read_text() == "mine"
+    assert git("stash", "list", cwd=sub) == ""                                             # nothing was left stashed
 
 
 def test_a_chain_of_submodules_is_saved_from_the_innermost_out(world):
@@ -674,7 +690,7 @@ def test_a_dry_run_touches_no_submodule_but_says_what_it_would_do(world):
     world.commit("libft", "newer")
     head, tip = git("rev-parse", "HEAD", cwd=sub), git("rev-parse", "main", cwd=world.remote("libft"))
     code, out = world.run("save", CURSUS_DRY_RUN="1")
-    assert code == 1 and "fail push_swap/libft: is behind main" in out                       # (it would fail, and says so, before doing anything)
+    assert code == 0 and "dry  push_swap/libft: is behind main: would carry its 1 change(s)" in out, out
     assert git("rev-parse", "HEAD", cwd=sub) == head and git("status", "--porcelain", cwd=sub) == "?? wip.txt"
     assert git("rev-parse", "main", cwd=world.remote("libft")) == tip
 
@@ -690,18 +706,27 @@ def test_a_submodule_moved_to_a_commit_github_has_is_recorded_by_the_project(wor
     assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == newer
 
 
-def test_a_submodule_at_a_commit_github_does_not_have_is_never_recorded_because_nobody_could_clone_it(world):
+def test_a_commit_made_by_hand_in_a_submodule_is_pushed_and_then_recorded_by_the_project(world):
+    parent, sub = submodule_world(world)
+    git("commit", "-q", "--allow-empty", "-m", "only here", cwd=sub)
+    made = git("rev-parse", "HEAD", cwd=sub)
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "push push_swap/libft: to main" in out and "skip" not in out
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == made                    # GitHub has it now...
+    assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == made          # ...so the project can record it
+
+
+def test_a_submodule_whose_commit_cannot_be_pushed_is_never_recorded_because_nobody_could_clone_it(world):
     parent, sub = submodule_world(world)
     recorded = git("rev-parse", "HEAD:libft", cwd=parent)
     git("commit", "-q", "--allow-empty", "-m", "only here", cwd=sub)
+    git("remote", "set-url", "origin", str(world.base / "nowhere.git"), cwd=sub)           # GitHub cannot be reached from this copy
     messy(parent, mine="mine")
     code, out = world.run("save")
-    assert code == 0, out
-    assert "skip push_swap/libft: is at" in out and "a commit GitHub does not have" in out
-    assert "commit push_swap: 1 file(s): mine.txt" in out
+    assert code == 1, out
+    assert "skip push_swap/libft: is at" in out and "a commit GitHub does not have" in out and "commit push_swap: 1 file(s): mine.txt" in out
     assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == recorded      # the pointer did not move
-    code, out = world.run("save")                                                         # nothing else to do: only the unpublished pointer is left
-    assert code == 0 and "commit push_swap" not in out and "cursus: committed" not in out and "skip push_swap/libft" in out
 
 
 def clone_into(world, repo, name, where):
@@ -746,6 +771,159 @@ def test_a_dry_run_does_not_add_the_submodule_but_says_it_would(world):
     code, out = world.run("save", CURSUS_DRY_RUN="1")
     assert code == 0 and "dry  cpp00: would add eval_helper/cpp_utils as a submodule" in out, out
     assert not (repo / ".gitmodules").exists() and "?? eval_helper/" in git("status", "--porcelain", cwd=repo)
+
+
+def test_a_project_that_is_behind_whose_changes_github_already_has_is_moved_not_committed_again(world):
+    """libft pushed from inside push_swap, then libft itself: the second copy of the same work must not be committed."""
+    world.project("libft")
+    libft = world.local("libft")
+    world.commit("libft", "newer")                                                         # GitHub moved on...
+    newer = git("rev-parse", "main", cwd=world.remote("libft"))
+    messy(libft, newer="newer")                                                            # ...with the file this copy has uncommitted
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "move libft: GitHub already has these 1 change(s): moved to" in out and "commit libft" not in out
+    assert git("rev-parse", "HEAD", cwd=libft) == newer and git("status", "--porcelain", cwd=libft) == ""
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == newer
+
+
+def test_a_project_that_is_behind_with_other_changes_is_rebased_on_what_github_has_and_pushed(world):
+    world.project("libft")
+    libft = world.local("libft")
+    world.commit("libft", "newer")
+    messy(libft, mine="mine")
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "commit libft: 1 file(s): mine.txt" in out and "push libft: 1 commit(s) of main (after catching up with GitHub)" in out
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == git("rev-parse", "HEAD", cwd=libft)
+    assert (libft / "newer.txt").exists() and (libft / "mine.txt").exists()                 # both are there, nothing was forced
+
+
+def test_a_project_whose_commit_conflicts_with_what_github_has_keeps_it_and_the_push_is_refused(world):
+    world.project("libft")
+    libft = world.local("libft")
+    work = world.base / "work" / "libft"
+    (work / "first.txt").write_text("theirs")
+    git("commit", "-qam", "theirs", cwd=work)
+    git("push", "-q", "origin", "main", cwd=work)
+    on_github = git("rev-parse", "main", cwd=world.remote("libft"))
+    (libft / "first.txt").write_text("mine")
+    code, out = world.run("save")
+    assert code == 1 and "commit libft: 1 file(s): first.txt" in out and "fail libft: not pushed" in out and "never forced" in out
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == on_github
+    assert git("status", "--porcelain", cwd=libft) == "" and git("log", "-1", "--format=%s", cwd=libft) == "Update"      # the commit is kept, no rebase left half done
+
+
+def test_a_commit_that_is_the_same_work_as_what_github_has_is_dropped_not_pushed(world):
+    """What the first `make update` left behind: the commit made here, and the same work pushed from another copy."""
+    world.project("libft")
+    libft = world.local("libft")
+    messy(libft, extra="the same work")
+    git("add", "-A", cwd=libft)
+    git("commit", "-q", "-m", "Update", cwd=libft)                                         # committed here, not pushed...
+    work = world.base / "work" / "libft"
+    (work / "extra.txt").write_text("the same work")
+    git("add", "-A", cwd=work)
+    git("commit", "-q", "-m", "from elsewhere", cwd=work)
+    git("push", "-q", "origin", "main", cwd=work)                                           # ...and the same work on GitHub, from elsewhere
+    on_github = git("rev-parse", "main", cwd=world.remote("libft"))
+    code, out = world.run("save")
+    assert code == 0 and "move libft: GitHub already has this work" in out and "fail" not in out, out
+    assert git("rev-parse", "HEAD", cwd=libft) == on_github
+
+
+def test_a_nested_copy_on_a_branch_whose_commit_is_the_same_work_as_github_follows_github(world):
+    parent, sub = submodule_world(world)
+    git("checkout", "-q", "main", cwd=sub)
+    messy(sub, extra="the same work")
+    git("add", "-A", cwd=sub)
+    git("commit", "-q", "-m", "Update", cwd=sub)
+    work = world.base / "work" / "libft"
+    (work / "extra.txt").write_text("the same work")
+    git("add", "-A", cwd=work)
+    git("commit", "-q", "-m", "from elsewhere", cwd=work)
+    git("push", "-q", "origin", "main", cwd=work)
+    code, out = world.run("save")
+    assert code == 0 and "fail" not in out, out
+    assert git("rev-parse", "HEAD", cwd=sub) == git("rev-parse", "main", cwd=world.remote("libft"))
+    assert git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == git("rev-parse", "HEAD", cwd=sub)
+
+
+def test_a_submodule_of_yours_that_is_behind_is_moved_to_its_newest_commit_and_the_project_records_it(world):
+    parent, sub = submodule_world(world)
+    newer = world.commit("libft", "newer")
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "up   push_swap/libft:" in out and "commit push_swap: 1 file(s): libft" in out
+    assert git("rev-parse", "HEAD", cwd=sub) == newer and git("rev-parse", "HEAD:libft", cwd=world.remote("push_swap")) == newer
+    code, out = world.run("save")
+    assert code == 0 and "up   " not in out and "commit " not in out                       # at the latest: nothing to do
+
+
+def test_a_submodule_of_somebody_else_stays_at_the_commit_the_project_was_built_with(world):
+    world.project("push_swap")
+    third = world.base / "thirdparty"
+    third.mkdir()
+    git("init", "-q", "--bare", "-b", "main", str(third / "raylib.git"), cwd=world.base)
+    seed = world.base / "work" / "raylib"
+    git("init", "-q", "-b", "main", str(seed), cwd=world.base)
+    git("remote", "add", "origin", str(third / "raylib.git"), cwd=seed)
+    (seed / "a.txt").write_text("a")
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "a", cwd=seed)
+    git("push", "-q", "origin", "main", cwd=seed)
+    pinned = git("rev-parse", "HEAD", cwd=seed)
+    work = world.base / "work" / "push_swap"
+    git("submodule", "add", "-q", str(third / "raylib.git"), "raylib", cwd=work)
+    git("commit", "-q", "-m", "add raylib", cwd=work)
+    git("push", "-q", "origin", "main", cwd=work)
+    parent = world.local("push_swap")
+    git("submodule", "update", "--init", cwd=parent)
+    (seed / "b.txt").write_text("b")                                                       # upstream moves on
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "b", cwd=seed)
+    git("push", "-q", "origin", "main", cwd=seed)
+    code, out = world.run("save")
+    assert code == 0 and "up   " not in out and "raylib" not in out, out
+    assert git("rev-parse", "HEAD", cwd=parent / "raylib") == pinned
+
+
+def test_a_dry_run_says_which_submodule_would_move_and_moves_none(world):
+    parent, sub = submodule_world(world)
+    world.commit("libft", "newer")
+    head = git("rev-parse", "HEAD", cwd=sub)
+    code, out = world.run("save", CURSUS_DRY_RUN="1")
+    assert code == 0 and "dry  push_swap/libft: would move to the newest commit" in out
+    assert git("rev-parse", "HEAD", cwd=sub) == head
+
+
+def test_the_owner_of_an_address():
+    import subprocess as sp
+    function = re.search(r"^owner_of\(\) \{.*?^\}", SCRIPT.read_text(), re.S | re.M).group(0)
+    for url, owner in (("git@github.com:Rodolfo9898/libft.git", "Rodolfo9898"), ("https://github.com/Rodolfo9898/libft", "Rodolfo9898"),
+                       ("https://github.com/raysan5/raylib.git", "raysan5"), ("/tmp/x/remotes/libft.git", "remotes")):
+        done = sp.run(["sh", "-c", function + '\nowner_of "$1"', "sh", url], capture_output=True, text=True)
+        assert done.stdout == owner, (url, done.stdout, done.stderr)
+
+
+@pytest.mark.parametrize("parent_name, first", [("app", "app/libft"), ("push_swap", "libft")])      # (projects are saved in alphabetical order)
+def test_the_same_repository_nested_in_a_project_and_on_its_own_is_pushed_once_and_the_other_follows(world, parent_name, first):
+    """Either copy may come first: the first is committed and pushed at once, the second finds that commit on GitHub and moves to it."""
+    world.project("libft"), world.project(parent_name)
+    with_submodule(world, parent_name, "libft")
+    parent = world.local(parent_name)
+    git("submodule", "update", "--init", cwd=parent)
+    alone = world.local("libft")                                                           # the same repository, as a project of its own
+    messy(parent / "libft", extra="the same work")
+    messy(alone, extra="the same work")
+    code, out = world.run("save")
+    assert code == 0, out
+    second = "libft" if first != "libft" else f"{parent_name}/libft"
+    assert f"commit {first}: 1 file(s): extra.txt" in out and f"move {second}: GitHub already has these 1 change(s)" in out
+    assert f"commit {second}" not in out and "fail" not in out
+    assert out.index(f"commit {first}") < out.index(f"move {second}")
+    assert git("rev-parse", "main", cwd=world.remote("libft")) == git("rev-parse", "HEAD", cwd=alone) == git("rev-parse", "HEAD", cwd=parent / "libft")
+    assert git("rev-parse", "HEAD:libft", cwd=world.remote(parent_name)) == git("rev-parse", "HEAD", cwd=alone)       # the project records it too
 
 
 def run_make_update(world, *args, **env):

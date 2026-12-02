@@ -203,13 +203,21 @@ test-extension:
 	@cd tests/extension && npm install --no-audit --no-fund --silent
 	@uv run pytest tests/extension/test_extension.py -q
 
-# Gives every README under ./projects (the projects' own, and those of their libft / ft_printf / ... submodules) the same "Use of AI."
-# paragraph: the one that starts with `**Use of AI.**`, up to the next blank line, becomes the sentence in scripts/readme/use-of-ai.py.
-# It only rewrites files, in each project's own repo: commit them there (and `make cursus-push`) as you do for any other change.
+# Gives every README under ./projects (the projects' own, and those of their libft / ft_printf / ... submodules) what 42 asks of it:
+#  - the same "Use of AI." paragraph (scripts/readme/use-of-ai.py): the one that starts with `**Use of AI.**`, up to the next blank line,
+#    becomes the sentence in that file, and a project README that has none (a project you just added) gets it at the end of its Resources;
+#  - hyperlinks in the `## Resources` section (scripts/readme/resources.py): `text - https://...` becomes `[text](https://...)`, and what has no
+#    URL gets the one that can be derived (man pages, RFCs) or a known one (books, papers); what cannot be linked is listed.
+# It only rewrites files, in each project's own repo: commit them there (`make update` does) as for any other change.
 #   make readme                      do it
 #   make readme ARGS=--dry-run       only list the READMEs that would change (those with other wording are marked)
+#   make readme-links                ask every link of the Resources sections for its page (needs internet; broken ones are listed)
 readme:
 	@python3 -I scripts/readme/use-of-ai.py $(PROJECTS_DIR) $(ARGS)
+	@python3 -I scripts/readme/resources.py $(PROJECTS_DIR) $(ARGS)
+
+readme-links:
+	@python3 -I scripts/readme/resources.py $(PROJECTS_DIR) --check-links
 
 # The access rights of the tests of every project under ./projects (and of the repos nested in them: libs/libft, ...), so that whoever
 # clones a repository can run them: `./tests/mandatory.sh`, not only `bash tests/mandatory.sh`. The scripts directly in a tests/ folder
@@ -220,4 +228,4 @@ readme:
 permission:
 	@python3 -I scripts/permission/tests-permission.py $(PROJECTS_DIR) $(ARGS)
 
-.PHONY: all build run clean fclean re models token url apple ssh pubkeys progress scraper-dirs samples samples-login samples-plan cursus cursus-sort cursus-update cursus-push cursus-refresh refresh update readme permission test-extension
+.PHONY: all build run clean fclean re models token url apple ssh pubkeys progress scraper-dirs samples samples-login samples-plan cursus cursus-sort cursus-update cursus-push cursus-refresh refresh update readme readme-links permission test-extension
