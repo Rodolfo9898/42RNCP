@@ -906,9 +906,9 @@ def test_the_owner_of_an_address():
         assert done.stdout == owner, (url, done.stdout, done.stderr)
 
 
-@pytest.mark.parametrize("parent_name, first", [("app", "app/libft"), ("push_swap", "libft")])      # (projects are saved in alphabetical order)
+@pytest.mark.parametrize("parent_name, first", [("app", "libft"), ("push_swap", "libft")])      # (the library is saved first, whatever the alphabet says)
 def test_the_same_repository_nested_in_a_project_and_on_its_own_is_pushed_once_and_the_other_follows(world, parent_name, first):
-    """Either copy may come first: the first is committed and pushed at once, the second finds that commit on GitHub and moves to it."""
+    """The project that others embed is saved first (even when its name sorts after theirs): it is committed and pushed, and the copy inside the other finds that commit on GitHub and moves to it."""
     world.project("libft"), world.project(parent_name)
     with_submodule(world, parent_name, "libft")
     parent = world.local(parent_name)
@@ -924,6 +924,60 @@ def test_the_same_repository_nested_in_a_project_and_on_its_own_is_pushed_once_a
     assert out.index(f"commit {first}") < out.index(f"move {second}")
     assert git("rev-parse", "main", cwd=world.remote("libft")) == git("rev-parse", "HEAD", cwd=alone) == git("rev-parse", "HEAD", cwd=parent / "libft")
     assert git("rev-parse", "HEAD:libft", cwd=world.remote(parent_name)) == git("rev-parse", "HEAD", cwd=alone)       # the project records it too
+
+
+def test_new_build_output_is_never_committed_and_is_named_but_a_tracked_object_still_is(world):
+    """ft_ssl_rsa had no .gitignore: its objects/ went into a commit and to GitHub."""
+    world.project("libft")
+    libft = world.local("libft")
+    (libft / "given.o").write_text("provided by the subject")
+    git("add", "given.o", cwd=libft)
+    git("commit", "-q", "-m", "a given object", cwd=libft)
+    git("push", "-q", "origin", "main", cwd=libft)
+    for name in ("objects/a.o", "objects/b.d", "build/mandatory/c", "test_out/log.txt", "gui_out/shot.png", "libft.a"):
+        (libft / name).parent.mkdir(parents=True, exist_ok=True)
+        (libft / name).write_text("built")
+    (libft / "given.o").write_text("provided by the subject, newer")                       # a tracked one changes: it is committed
+    messy(libft, real="a real change")
+    code, out = world.run("save")
+    assert code == 0, out
+    assert "skip libft: 6 new build file(s) not committed" in out and "add them to .gitignore" in out
+    assert "commit libft: 2 file(s)" in out and "real.txt" in out and "given.o" in out
+    on_github = git("ls-tree", "-r", "--name-only", "main", cwd=world.remote("libft")).split()
+    assert on_github == ["first.txt", "given.o", "real.txt"]
+    assert (libft / "objects" / "a.o").exists()                                             # left where it was
+
+
+def test_a_project_with_a_gitignore_for_its_build_output_gets_no_warning(world):
+    world.project("libft")
+    libft = world.local("libft")
+    messy(libft)
+    (libft / ".gitignore").write_text("objects/\n*.o\n")
+    (libft / "objects").mkdir()
+    (libft / "objects" / "a.o").write_text("built")
+    code, out = world.run("save")
+    assert code == 0 and "new build file(s)" not in out and "commit libft: 1 file(s): .gitignore" in out
+
+
+def test_a_project_that_others_embed_is_saved_before_them_whatever_the_alphabet_says(world):
+    """ft_ssl_des came before ft_ssl_md5: its copy of md5 held a change GitHub did not have yet, and could not be saved."""
+    for name in ("alpha_app", "mid", "zlib"):
+        world.project(name)
+    with_submodule(world, "mid", "zlib")
+    with_submodule(world, "alpha_app", "mid")
+    app = world.local("alpha_app")
+    git("submodule", "update", "--init", "--recursive", cwd=app)
+    mid, zlib = world.local("mid"), world.local("zlib")                                    # the libraries, as projects of their own
+    git("submodule", "update", "--init", cwd=mid)                                          # (mid has its zlib checked out, as ft_ssl_md5 has its libft)
+    for repo in (zlib, mid / "zlib", app / "mid" / "zlib"):
+        messy(repo, work="the same work in every copy of zlib")
+    code, out = world.run("save")
+    assert code == 0 and "fail" not in out, out
+    assert out.index("commit zlib") < out.index("move mid/zlib") < out.index("commit mid:") < out.index("commit alpha_app")      # the library first, then who embeds it
+    assert "move alpha_app/mid/zlib" in out                                                  # and the copy inside the app follows it
+    assert git("rev-parse", "main", cwd=world.remote("zlib")) == git("rev-parse", "HEAD", cwd=zlib)
+    assert git("rev-parse", "HEAD:zlib", cwd=world.remote("mid")) == git("rev-parse", "HEAD", cwd=zlib)
+    assert git("rev-parse", "HEAD:mid", cwd=world.remote("alpha_app")) == git("rev-parse", "HEAD", cwd=mid)
 
 
 def run_make_update(world, *args, **env):

@@ -502,6 +502,19 @@ EOF
     done <<EOF
 $embedded
 EOF
+    # New files that look like build output (objects/, build/, test_out/, gui_out/, *.o *.d *.a) are not committed, and are named: a project without a
+    # .gitignore for them would push its compiled files (a tracked file of that kind, like a given brt0.o, is not concerned).
+    built=$(git -C "$cr_dir" status --porcelain --untracked-files=all --ignore-submodules=dirty -- "$@" 2>/dev/null \
+        | sed -n -E 's/^\?\? ([^"]*)$/\1/p' | grep -E '(^|/)(objects|objects_bonus|build|test_out|gui_out)/|\.(o|d|a)$')
+    if [ -n "$built" ]; then
+        built_count=$(printf '%s\n' "$built" | wc -l | tr -d ' ')
+        echo "skip $cr_label: $built_count new build file(s) not committed ($(printf '%s\n' "$built" | head -n 2 | tr '\n' ' ')...): add them to .gitignore" >&2
+        while IFS= read -r sub; do
+            [ -z "$sub" ] || set -- "$@" ":(exclude,literal)$sub"
+        done <<EOF
+$built
+EOF
+    fi
     changes=$(git -C "$cr_dir" status --porcelain --untracked-files=all --ignore-submodules=dirty -- "$@" 2>/dev/null)
     if [ -z "$changes" ]; then
         [ "$cr_nested" -eq 0 ] || publish_pending "$cr_dir" "$cr_label" "$cr_parent" "$cr_path"
@@ -618,6 +631,20 @@ follow_latest() {
     fi
 }
 
+# Prints the names (the last part of the address of their origin: libft, ft_ssl_md5...) of every repository nested in the project at $1, at any depth.
+nested_names() {
+    nn_list=$(nested_repos "$1")
+    while IFS="$tab" read -r nn_parent nn_path; do
+        [ -n "$nn_parent" ] || continue
+        nn_url=$(git -C "$nn_parent/$nn_path" remote get-url origin 2>/dev/null)
+        nn_url=${nn_url%/}
+        nn_url=${nn_url%.git}
+        [ -z "$nn_url" ] || printf '%s\n' "${nn_url##*[/:]}"
+    done <<EOF
+$nn_list
+EOF
+}
+
 # Saves project $1 (its folder, shown as $2): the git repositories it holds that git does not know become submodules, then every
 # repository nested in it is committed and pushed, the deepest first, and last the project itself is committed (it records the new
 # commits of the ones nested in it; push_projects pushes it). Returns 1 when something failed.
@@ -658,6 +685,29 @@ $list
 EOF
     message=${CURSUS_MESSAGE:-Update}
     [ -n "$tmp" ] || tmp=$(mktemp -d "${TMPDIR:-/tmp}/cursus.XXXXXX") || exit 1
+    # A project that other projects embed (libft, ft_ssl_md5...) goes before them: they then find its new commit on GitHub, and follow it,
+    # instead of holding a change GitHub does not have yet. The more projects embed it (at any depth), the earlier it is saved; a project that
+    # embeds another always has fewer of them than it has, so this is a valid order. Ties stay alphabetical.
+    : >"$tmp/ranks"
+    for name in "$@"; do
+        if [ -e "$projects/$name/.git" ]; then nested_names "$projects/$name" | sort -u >"$tmp/nested.$(printf '%s' "$name" | tr '/' '_')"
+        else : >"$tmp/nested.$(printf '%s' "$name" | tr '/' '_')"; fi
+    done
+    for name in "$@"; do
+        rank=0
+        for other in "$@"; do
+            [ "$other" != "$name" ] || continue
+            ! grep -qxF -- "${name##*/}" "$tmp/nested.$(printf '%s' "$other" | tr '/' '_')" || rank=$((rank + 1))
+        done
+        printf '%s %s\n' "$rank" "$name" >>"$tmp/ranks"
+    done
+    ordered=$(sort -k1,1nr -k2,2 "$tmp/ranks" | cut -d' ' -f2)
+    set --
+    while IFS= read -r n; do
+        [ -z "$n" ] || set -- "$@" "$n"
+    done <<EOF
+$ordered
+EOF
     committed=0
     cfailed=0
     for name in "$@"; do
