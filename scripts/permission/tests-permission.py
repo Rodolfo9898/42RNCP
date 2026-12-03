@@ -10,6 +10,10 @@ In every folder called `tests` under FOLDER (and in the repos nested in a projec
                                    to refuse to run it), so it is never made so. Nothing is ever made less executable either.
   folders                          rwxr-xr-x (755)
 
+Always editable by you: no file or folder of a tests/ folder is left read-only, locked with the macOS `uchg` flag (cleared), or owned by
+somebody else, such as root after a Docker run (that one only you, with sudo, can change: the command prints the `sudo chown` to run).
+After the fix every one of them is checked to be writable by you, so an editor does not meet "access denied" on tests/mandatory.sh.
+
 Never 777, never writable by group or others. Only the files git knows (tracked, or new and not ignored) are touched: what the tests
 build or write (test_out/, binaries...) is left as it is. Git records one bit of a file's rights, the executable one, so this is what
 makes the clone of a repository runnable: the change shows up in `git status` as a mode change, to commit in the project's own repo.
@@ -22,6 +26,7 @@ anyway: a Windows line ending in the `#!` line, an interpreter that is not insta
 
 import argparse
 import os
+import pwd
 import shutil
 import stat
 import subprocess
@@ -48,6 +53,23 @@ def tracked_files(folder: Path):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         found.extend(Path(dirpath, f) for f in sorted(files))
     return found
+
+
+LOCKS = getattr(stat, "UF_IMMUTABLE", 0) | getattr(stat, "UF_APPEND", 0)     # (macOS and BSD: `chflags uchg`; clearing them is the owner's right)
+SYSTEM_LOCKS = getattr(stat, "SF_IMMUTABLE", 0) | getattr(stat, "SF_APPEND", 0)
+
+
+def owner_problem(path: Path):
+    """Why `path` cannot be changed by this user, or None: it belongs to somebody else (root, after a Docker run...)."""
+    uid = os.getuid()
+    owner = path.stat().st_uid
+    if uid == 0 or owner == uid:
+        return None
+    try:
+        name = pwd.getpwuid(owner).pw_name
+    except KeyError:
+        name = str(owner)
+    return f"is owned by {name}, so you cannot change or edit it: sudo chown -R {pwd.getpwuid(uid).pw_name} '{path}'"
 
 
 def tests_folders(root: Path):
@@ -108,14 +130,31 @@ def main() -> int:
                     print(f"{found[0]}: {path}: {found[1]}")
                     problems += found[0] == "problem"
         for path, mode in wanted:
-            now = stat.S_IMODE(path.stat().st_mode)
-            if now == mode:
-                right += 1
+            why = owner_problem(path)
+            if why:
+                print(f"problem: {path}: {why}")
+                problems += 1
                 continue
-            wrong += 1
-            print(f"{'wrong' if args.check else 'fixed'}: {path}  {now:03o} -> {mode:03o}")
-            if not args.check:
-                os.chmod(path, mode)
+            info = path.stat()
+            now, flags = stat.S_IMODE(info.st_mode), getattr(info, "st_flags", 0)
+            if flags & SYSTEM_LOCKS:
+                print(f"problem: {path}: has a system lock (schg) that only root can clear: sudo chflags noschg '{path}'")
+                problems += 1
+                continue
+            locked = bool(flags & LOCKS)
+            if now == mode and not locked:
+                right += 1
+            else:
+                wrong += 1
+                what = f"{now:03o} -> {mode:03o}" if now != mode else ""
+                print(f"{'wrong' if args.check else 'fixed'}: {path}  {what}{'  ' if what and locked else ''}{'locked (uchg): not editable' if locked else ''}")
+                if not args.check:
+                    if locked:
+                        os.chflags(path, flags & ~LOCKS)               # (before the chmod: a locked file refuses it)
+                    os.chmod(path, mode)
+            if not args.check and not os.access(path, os.W_OK):
+                print(f"problem: {path}: is still not writable by you after the fix")
+                problems += 1
     verb = "to fix" if args.check else "fixed"
     print(f"{folders} tests folder(s) under {root}: {wrong} {verb}, {right} already right" + (f", {problems} problem(s) to fix by hand" if problems else "") + ".")
     return 1 if problems or (args.check and wrong) else 0

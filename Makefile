@@ -219,6 +219,27 @@ readme:
 readme-links:
 	@python3 -I scripts/readme/resources.py $(PROJECTS_DIR) --check-links
 
+# The tests of the projects, all of them, with the same look (the platform, a header per section, PASS green, FAIL red, SKIP yellow, a verdict):
+#   make tests                       for every project of ./projects: make re (and make bonus when there is a bonus), tests/mandatory.sh, then
+#                                    tests/bonus.sh when there is one; one verdict line per step and a table at the end (scripts/tests/run-all.sh).
+#                                    The same script is projects/run-tests.sh, to run from that folder: `cd projects && ./run-tests.sh libft push_swap`
+#   make tests ONLY="libft nm"       ...only these (`ONLY=cpp-modules` for the C++ modules)
+#   make tests ARGS=-v               ...with everything the tests print, as it happens (--no-build: without make re; --list: what would run)
+#   make tests-style                 gives every project's tests that look (scripts/tests/ui.sh copied to its tests/ and used by its scripts): only what
+#                                    is printed changes, not the checks. Run it again after changing scripts/tests/ui.sh; `ARGS=--check` only lists.
+tests:
+	@PROJECTS_DIR=$(PROJECTS_DIR) bash scripts/tests/run-all.sh $(ARGS) $(ONLY)
+
+tests-style:
+	@python3 -I scripts/tests/restyle.py $(PROJECTS_DIR) $(ARGS)
+	@[ -d $(PROJECTS_DIR) ] && ln -sf $(CURDIR)/scripts/tests/run-all.sh $(PROJECTS_DIR)/run-tests.sh; true
+
+# The include style of the projects: in a project with an include/core/, core/*structs.h includes the defines, enums and libs, the main header
+# at the root of include/ includes only core/*structs.h, and a source file includes the main header, never core/ (a C++ module, which has no
+# structs, has its main header include libs, then defines and enums). Lists every violation; exit 1 if there is one.
+include-style:
+	@python3 -I scripts/tests/include-style.py $(PROJECTS_DIR)
+
 # The access rights of the tests of every project under ./projects (and of the repos nested in them: libs/libft, ...), so that whoever
 # clones a repository can run them: `./tests/mandatory.sh`, not only `bash tests/mandatory.sh`. The scripts directly in a tests/ folder
 # become 755, the rest 644 (never 777; a fixture that is meant not to be executable, like webserv's tests/cgi/noexec.py, stays so).
@@ -228,4 +249,4 @@ readme-links:
 permission:
 	@python3 -I scripts/permission/tests-permission.py $(PROJECTS_DIR) $(ARGS)
 
-.PHONY: all build run clean fclean re models token url apple ssh pubkeys progress scraper-dirs samples samples-login samples-plan cursus cursus-sort cursus-update cursus-push cursus-refresh refresh update readme readme-links permission test-extension
+.PHONY: all build run clean fclean re models token url apple ssh pubkeys progress scraper-dirs samples samples-login samples-plan cursus cursus-sort cursus-update cursus-push cursus-refresh refresh update readme readme-links tests tests-style include-style permission test-extension

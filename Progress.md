@@ -29,6 +29,7 @@ is the one at the top of its `verdict.md`).
 | lem_in | ✅ |
 | libasm | ✅ |
 | libft | ⬜ |
+| malloc | ✅ |
 | minishell | ⬜ |
 | minitalk | ✅ |
 | netpractice | ✅ |

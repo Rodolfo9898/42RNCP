@@ -164,3 +164,68 @@ def test_make_permission_runs_the_script_on_the_projects_folder_and_takes_argume
     assert "scripts/permission/tests-permission.py ./projects --check" in out.stdout
     other = subprocess.run(["make", "-n", "permission", "PROJECTS_DIR=/somewhere"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert "tests-permission.py /somewhere" in other.stdout
+
+
+# ---------------------------------------------------------------- always editable by you
+
+
+def test_a_read_only_script_or_folder_becomes_editable(tmp_path):
+    script = put(tmp_path, "p/tests/mandatory.sh", "#!/bin/bash\n", 0o555)                 # (an editor says "access denied" on it)
+    data = put(tmp_path, "p/tests/data/in.txt", "x\n", 0o444)
+    data.parent.chmod(0o555)
+    tests = tmp_path / "p" / "tests"
+    tests.chmod(0o555)
+    try:
+        done = run(tmp_path)
+        assert done.returncode == 0, done.stdout
+        for path in (script, data, data.parent, tests):
+            assert os.access(path, os.W_OK), path
+        script.write_text("#!/bin/bash\necho edited\n")                                    # what the editor does
+        assert mode(script) == 0o755 and mode(data) == 0o644 and mode(tests) == 0o755
+    finally:
+        tests.chmod(0o755)
+        data.parent.chmod(0o755)
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags") or not hasattr(stat, "UF_IMMUTABLE"), reason="needs the BSD file flags of macOS")
+def test_a_script_locked_with_uchg_is_unlocked(tmp_path):
+    script = put(tmp_path, "p/tests/mandatory.sh", "#!/bin/bash\n", 0o755)
+    os.chflags(script, stat.UF_IMMUTABLE)
+    try:
+        check = run(tmp_path, "--check")
+        assert check.returncode == 1 and "locked (uchg): not editable" in check.stdout
+        with pytest.raises(PermissionError):
+            script.write_text("x")
+        done = run(tmp_path)
+        assert done.returncode == 0 and "locked (uchg)" in done.stdout, done.stdout
+        script.write_text("#!/bin/bash\necho edited\n")
+        assert os.stat(script).st_flags & stat.UF_IMMUTABLE == 0
+    finally:
+        os.chflags(script, 0)
+
+
+def test_a_file_that_somebody_else_owns_is_reported_with_the_command_that_fixes_it(tmp_path, monkeypatch, capsys):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("tests_permission", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    other = put(tmp_path, "p/tests/mandatory.sh", "#!/bin/bash\n", 0o644)
+    mine = put(tmp_path, "p/tests/setup.sh", "#!/bin/bash\n", 0o644)
+    real_uid = os.getuid()
+    real_stat = module.Path.stat
+
+    def stat_as_root_owner(self, *args, **kwargs):
+        info = real_stat(self, *args, **kwargs)
+        if self.name == "mandatory.sh":                                                    # (as if a Docker run as root had written it)
+            fields = list(info)
+            fields[stat.ST_UID] = real_uid + 1
+            return os.stat_result(fields)
+        return info
+    monkeypatch.setattr(module.Path, "stat", stat_as_root_owner)
+    monkeypatch.setattr(module.pwd, "getpwuid", lambda uid: type("P", (), {"pw_name": "root" if uid != real_uid else "me"})())
+    monkeypatch.setattr(sys, "argv", ["tests-permission.py", str(tmp_path)])
+    assert module.main() == 1
+    out = capsys.readouterr().out
+    assert "mandatory.sh: is owned by root, so you cannot change or edit it: sudo chown -R me" in out
+    assert mode(other) == 0o644                                                            # not touched: it could not be
+    assert mode(mine) == 0o755                                                             # the others are still fixed

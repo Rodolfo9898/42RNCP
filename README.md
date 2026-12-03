@@ -602,6 +602,11 @@ sets the rights of every `tests/` folder under `./projects` (`PROJECTS_DIR`), an
 | any other file | `644` (`rw-r--r--`), or `755` if it was already executable |
 | the folders | `755` |
 
+**Always editable by you.** No file or folder of a `tests/` folder is left read-only, locked with the macOS `uchg` flag (the command
+clears it), or owned by somebody else (root after a Docker run: only you, with `sudo`, can change that, so the command prints the
+`sudo chown -R you '<path>'` to run). After the fix each one is checked to be writable by you, so an editor does not stop with "access
+denied" on `tests/mandatory.sh`; a file that still is not is listed as a `problem` and the command exits with 1.
+
 Never `777`, never writable by group or others. Files in the sub-folders of `tests/` are fixtures: they keep the executable bit the
 author gave them, because it can be part of the test (webserv's `tests/cgi/noexec.py` must **not** be executable: the server has to
 refuse to run it). Only the files git knows are touched, so `test_out/` and the binaries the tests build are left alone.
@@ -614,6 +619,88 @@ make permission ARGS=--check     # only list what is wrong, change nothing (exit
 `--check` also reports a script that could not start for another reason: a Windows line ending in its `#!` line (a problem, exit 1)
 or an interpreter that is not installed on this computer (a note). Like `make readme`, it only changes files: the result is a mode
 change (`old mode 100644, new mode 100755`) in each project's own repository, to commit there and then `make cursus-push`.
+
+## All the tests of all the projects, at a glance: `make tests`
+
+Every project's `tests/` prints the same way (the style of `ft_script`'s): the platform on the first line (`▶ push_swap · mandatory on Darwin
+arm64 (macOS 15.1)`, or `Linux x86_64 (Debian GNU/Linux 12, in Docker)`), a `── section ──` header per group of checks, `PASS` in green, `FAIL` in
+red, `SKIP` in yellow (a check that could not run here: no valgrind, no display...), and a summary that ends in `✔ ALL OK` or `✘ N FAILED`. The
+last line is still `### mandatory: N failed check(s)` and the exit status is still the number of failed checks, so `make docker-mandatory` and
+the rest work as before. Colours show on a terminal (`FORCE_COLOR=1` forces them, `NO_COLOR=1` removes them).
+
+That look is `scripts/tests/ui.sh`, copied into each project's `tests/ui.sh` and sourced by its `tests/setup.sh`. **`make tests-style`** puts it in
+every project: only what is printed changes (`echo "  PASS  ..."` becomes `ui_pass "..."`, `echo "### title"` a section, the last line a summary);
+the checks themselves, `FAILS` and the exit status are not touched, and it can be run again (after editing `ui.sh`) without changing anything else.
+`ARGS=--check` only lists the projects that are not in it; every project is in it, `ft_script` included. A new project: write its
+`tests/setup.sh` and scripts as the others, run `make tests-style`, and it is in.
+
+**The Makefile, checked the same way everywhere.** Each project's `tests/` starts with the same preliminary checks (`tests/makefile.sh`, from
+`scripts/tests/makefile_checks.sh`; `make tests-style` installs it, a new project gets it too): `all`, `clean`, `fclean` and `re` are rules;
+every compilation uses `-Wall -Wextra -Werror`; `make` builds a program or a library; a second `make` rewrites nothing and runs no compiler; touching
+a source file (and a header named in a `.d` file) rebuilds it; `clean` removes the objects and keeps the program; `fclean` removes both; `re`
+builds again from nothing; `make bonus` builds and does not relink. It does not know the names of your program or your objects: it lists the files
+of the project before and after `make` and works out what was built. It leaves the project built as it found it (and the `test_out/` folders the
+tests need back), and `MAKEFILE_CHECKS=0` turns it off. Not added where `make` builds no program (`born2beroot`, `netpractice`) or is a Docker
+stack whose `make fclean` would delete volumes (`inception`, `ft_transcendence`); `ft_script`, `libft`, `ft_printf` and `get_next_line` have their own.
+
+**Projects with a window (`fract-ol`, `cub3d`, `scop`, `ft_ality`).** Their checks drive an X11 window with `xdotool`, which a Mac does not have, so on
+macOS `bash tests/mandatory.sh` (and the runner, and `make tests`) runs `make docker-mandatory` for you (`NO_DOCKER_ON_MAC=1` to not). The windows
+appear in **XQuartz** when it is installed, running and allowing the container (`xhost +localhost`); `make docker-mandatory XQUARTZ=0` skips it. When
+it is missing or does not answer, the container starts a virtual display **inside the same container**, no other image or container, and serves it as a
+web page (noVNC) at http://localhost:6080/vnc.html, which opens in your browser by itself. Without Docker nothing on a Mac can host those windows:
+XQuartz is the only X server, and the virtual one (Xvfb) comes with it.
+
+```sh
+make tests                    # every project: make re (+ make bonus when there is a bonus), tests/mandatory.sh, then tests/bonus.sh when there is one
+make tests ONLY="libft nm"    # only these (ONLY=cpp-modules for the C++ modules, whose tests are tests/ex*.sh, run in order as the mandatory step)
+make tests ARGS=-v            # with everything the tests print, as it happens (--no-build: use what is built; --list: what would run)
+cd projects && ./run-tests.sh push_swap     # the same script, from the projects folder (`make tests-style` makes the link)
+make tests ARGS=--compare ONLY=libft          # each project natively, by docker run and in make docker-shell, and where they differ (see below)
+```
+
+**Native, `docker run` and `docker shell`: `--compare`.** `./run-tests.sh --compare [project ...]` (or `make tests ARGS=--compare`) runs each project three
+times and shows **each run in full**, exactly what the scripts print when you run them in the folder (`-q` for the summary only):
+1. **natively**, on this machine;
+2. **`docker run`**: `make docker-build`, then `make docker-mandatory` / `docker-bonus`, which run `bash tests/mandatory.sh` in the image, with no terminal;
+3. **`docker shell`**: the project's own `make docker-shell`, with `bash tests/mandatory.sh` typed in the shell it opens when its prompt appears, as you would by hand
+   (`scripts/tests/shell_run.py`, on a real terminal, with the image's `~/.bashrc` and its display). The tests that depend on a terminal (`ft_script`, `ft_select`,
+   `minishell`...) can behave differently here than under `docker run`, which is why it is a run of its own. `--no-shell` skips it.
+
+The logs are kept apart (`.test-logs/native/`, `docker/` and `shell/`), and compared **check by check** (`scripts/tests/compare_runs.py`: checks are matched by their
+text, numbers, timings and paths ignored): native against `docker run`, then `docker run` against `docker shell`. For each project and step it says how many checks each
+side ran and failed, lists every check that **passes on one side and fails on the other** (`DIFFERENT  native PASS / docker run FAIL: ...`), the ones one side skips and the
+other runs, the checks that exist on one side only (leaks on macOS, valgrind on Linux...), and a side that ran but produced nothing. The exit status is the number of
+runs that failed plus the number of differences. A project without Docker rules (or without a `docker-shell` rule) is not compared on that side. Needs Docker, so run it
+from your own terminal.
+
+For each project it prints one line per step (`build`, `mandatory`, `bonus`) with the number of checks that passed, failed and were skipped,
+the failed checks right under it, and at the end a table with one line per project and a verdict. The full output of every step is kept in
+`projects/.test-logs/<project>/<step>.log`. It runs on **this computer**, natively: what needs Linux (valgrind, a display, the Docker stack of
+`inception`) shows as failed or skipped here exactly as when you run it by hand; run `make docker-mandatory` in the project for the Linux run.
+A step that takes more than `TEST_TIMEOUT` seconds (900) is stopped and reported as a timeout. The exit status is the number of projects with
+a failure.
+
+## The include style: `make include-style`
+
+A project with an `include/core/` keeps its constants, enums and libraries there, and the headers are tied together in one way, the same in all of
+them:
+
+```
+include/
+├── project.h                  the main header: includes only core/project_structs.h
+└── core/
+    ├── project_libs.h         the libraries (libft, mlx, system headers)
+    ├── project_defines.h      the constants
+    ├── project_enums.h        the enums
+    └── project_structs.h      includes libs, defines and enums, then declares the structs
+```
+
+So a `.c` file includes the main header and gets everything; nothing includes `core/` on its own. (A header of `include/` may include what it needs from
+`core/`: in the C++ modules each header compiles on its own, and a test checks it.) A C++ module has classes and no structs, so there its main header
+includes `core/libs.hpp` first and then `core/defines.hpp` and `core/enums.hpp` when they exist; `webserv`, which has `structs.hpp`, follows the C rule.
+
+`make include-style` checks all of it in every project (59 `include/` folders today, 0 problems) and lists each violation with the file and the
+header it should include instead; it exits with 1 if there is one, so it can run in a review.
 
 ## SSH troubleshooting
 
