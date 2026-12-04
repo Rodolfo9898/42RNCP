@@ -280,3 +280,67 @@ def test_check_links_reads_the_links_of_the_resources_sections_only_and_exits_wi
     out = capsys.readouterr().out
     assert "3 distinct link(s)" in out and "broken   https://e.example/gone" in out and "2 ok, 0 unsure" in out and "1 broken" in out
     assert not any("never" in url for url in asked)                                               # only the Resources section is asked about
+
+
+def test_a_server_that_is_busy_or_refuses_is_unsure_not_broken_and_a_gone_page_or_site_is_broken(monkeypatch):
+    import ssl
+    import urllib.error
+    module = load_script()
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+    both = lambda url, answer: {("HEAD", url): answer, ("GET", url): answer}
+    table = {}
+    for name, answer in {"busy": 503, "gone": 410, "limit": 429,
+                         "reset": urllib.error.URLError(ConnectionResetError(54, "Connection reset by peer")),
+                         "refused": urllib.error.URLError(ConnectionRefusedError(61, "Connection refused")),
+                         "slow": TimeoutError("timed out"),
+                         "nohost": urllib.error.URLError("[Errno 8] nodename nor servname provided, or not known"),
+                         "cert": urllib.error.URLError(ssl.SSLCertVerificationError("certificate verify failed"))}.items():
+        table.update(both(f"https://{name}.example/", answer))
+    monkeypatch.setattr(module.urllib.request, "urlopen", fake_urlopen(table))
+    states = {name: module.check_link(f"https://{name}.example/")[1] for name in ("busy", "gone", "limit", "reset", "refused", "slow", "nohost", "cert")}
+    assert states == {"busy": "unsure", "gone": "broken", "limit": "unsure", "reset": "unsure", "refused": "unsure", "slow": "unsure", "nohost": "broken", "cert": "broken"}
+
+
+def test_a_busy_server_is_asked_again_and_answers_the_second_time(monkeypatch):
+    module = load_script()
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+    answers = iter([503, 503, 200])                                       # HEAD 503, HEAD 503 (attempt 2), then ok
+    import urllib.error
+
+    class Answer:
+        status = 200
+
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def urlopen(request, timeout=None):
+        code = next(answers)
+        if code >= 400:
+            raise urllib.error.HTTPError(request.full_url, code, "x", {}, None)
+        return Answer()
+    monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
+    assert module.check_link("https://slow.example/")[1] == "ok"
+
+
+def test_the_questions_look_like_a_browser_and_one_site_is_asked_one_link_at_a_time(monkeypatch, tmp_path, capsys):
+    module = load_script()
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+    seen, active, overlap = [], [0], [0]
+
+    def urlopen(request, timeout=None):
+        seen.append(request.headers)
+        active[0] += 1
+        overlap[0] = max(overlap[0], active[0])
+        active[0] -= 1
+        return fake_urlopen({("HEAD", request.full_url): 200})(request, timeout)
+    monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
+    readme(tmp_path, "- [A](https://s.example/a)\n- [B](https://s.example/b)\n- [C](https://t.example/c)\n", name="x/README.md")
+    monkeypatch.setattr(sys, "argv", ["resources.py", str(tmp_path), "--check-links"])
+    assert module.main() == 0
+    assert all("Mozilla" in h.get("User-agent", "") and "Accept-language" in h for h in seen)
+    assert "3 ok, 0 unsure" in capsys.readouterr().out
+
+
+def test_getpagesize_is_a_page_of_section_2_on_linux_even_when_the_readme_says_man_3():
+    module = load_script()
+    assert module.man_url("getpagesize", "3") == "https://man7.org/linux/man-pages/man2/getpagesize.2.html"

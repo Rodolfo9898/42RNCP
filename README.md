@@ -584,9 +584,41 @@ make readme-links              # ask every link of the Resources sections for it
 ```
 
 The links that are not written by you (the man pages, the books) come from fixed patterns and a fixed list, not from a search, and
-nothing here has checked that they answer: run `make readme-links` on your computer after `make readme` (a site that refuses scripts is
-reported as "unsure", not "broken"). It only edits files: each change is in the project's own repository, so `make update` commits
+nothing here has checked that they answer: run `make readme-links` on your computer after `make readme`. It asks like a browser, one site at a
+time, and asks again (three times) when a server answers 5xx, resets, refuses or times out. What still does not answer, or refuses a script
+(403, 429), is "unsure": open it in a browser. Only a page that is gone (404, 410), a site that no longer exists, or a certificate no browser
+accepts is "broken", and only those make the exit status 1. It only edits files: each change is in the project's own repository, so `make update` commits
 and pushes it. The paragraph is `TEXT` in `scripts/readme/use-of-ai.py`.
+
+## What a README and the comments talk about: `make readme-ruler`
+
+A project's README and the comments of its code are about that project: not the pages of the subject's PDF (`(libasm.pdf p.8)`,
+`(p.10)`, `(subject p.7)`: a reader of the repository does not have that page, and the number says nothing about the code), and not
+the other projects (`as in push_swap`, `the style of ft_script's tests`). `make readme-ruler` (`scripts/readme/ruler.py`) makes
+that true under `./projects` (`PROJECTS_DIR`), in the READMEs, the comments of the sources, Makefiles, scripts and Dockerfiles, and the
+texts a test prints (`ui_section "..."`, `check $? "..."`). The nested repositories (`libs/`, `libft/`, `eval_helper/`, `cpp_utils/`),
+`test_out/`, `build/` and the `verdict.md` files are left alone.
+
+| what it finds | what the command does |
+| --- | --- |
+| a page of the subject: `(libasm.pdf p.8)`, `(p.9-10)`, `(ft_printf.pdf p.3 and p.7)`, `(subject p.7)`, `, p.9)`, `(p.11: it changes)` | takes the reference out and keeps the sentence: `foo (libasm.pdf p.8) bar` becomes `foo bar`, `(p.11: it changes)` becomes `(it changes)` |
+| a page that is part of the sentence (`the arguments of libasm.pdf p.10:`), a reference that begins a line, a `.pdf` name | lists it (`file:line`): the sentence has to be reworded by hand |
+| the name of **another project** in a comment, or in a README outside its structure; and the phrases that speak of one without naming it: "the earlier projects", "builds upon the two before it", "as in the C projects", "the layout of our other projects", "the previous project" | lists it, to be reworded: the text says what this project does and why, not which project did it first |
+| a README that names a project it **contains** (a folder of its `libs/`, a `.gitmodules` entry, a file at its root) in its prose | lists it too: such a project is named in the README's structure only |
+| the name of what a project contains in a **comment** of its code: `get_next_line`, `libs/ft_ssl_md5`... | nothing: that is the project's own code |
+| another project in a README's **structure**: a code block, or a section whose title says structure, layout, files, folders, dependencies, submodules, libraries | nothing: a project that uses another one says so there |
+
+A citation of a book (`Knuth, Vol. 3, p. 184`) is not a page of the subject: only `p.8`, written without a space, is. `libft` is named
+freely, since the subjects state it as a rule ("no libft", "libft allowed"); other spellings of a name (`computor-v1`, `lem-in`) count too.
+
+```sh
+make readme-ruler                    # take the pages out, then list what is left to reword
+make readme-ruler ARGS=--dry-run     # only list what would change and what is flagged
+```
+
+The exit status is 1 while something is listed, so the command can be a gate. Like `make readme`, it only edits files (a file's rights are
+kept), each change in the project's own repository, where `make update` commits it. The three shared scripts of `scripts/tests/` are
+read as well, since each project's `tests/ui.sh` and `tests/makefile.sh` are copies of them (`make tests-style` copies them again).
 
 ## Running the tests of a project after a clone: `make permission`
 

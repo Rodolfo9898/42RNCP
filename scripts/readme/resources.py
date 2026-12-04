@@ -22,8 +22,11 @@ Exit status: 0, or 1 when FOLDER is not a folder (or, with --check-links, when a
 import argparse
 import os
 import re
+import ssl
 import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -41,7 +44,8 @@ MAN = re.compile(r"`(?:man (?:([1-9][a-z]*) )?([A-Za-z_][\w.+-]*)|([A-Za-z_][\w.
 RFC = re.compile(r"\bRFC ?(\d{1,5})\b")
 BSD_ONLY = {"strlcpy", "strlcat"}                                          # not in the Linux man-pages: the OpenBSD page, which the READMEs name
 NOT_IN_MAN_PAGES = {"termcap", "tgetent", "tgetstr", "tgoto", "tputs"}       # ncurses, not the Linux man-pages project
-MAN_PAGE_OF = {("pty", "4"): ("pty", "7")}                                   # Linux has pty(7), BSD and macOS have pty(4)
+MAN_PAGE_OF = {("pty", "4"): ("pty", "7"),                                   # Linux has pty(7), BSD and macOS have pty(4)
+               ("getpagesize", "3"): ("getpagesize", "2")}                   # Linux has getpagesize(2), macOS getpagesize(3)
 SECTION_OF = {"tar": "1", "cmp": "1", "bash": "1", "md5sum": "1", "sha256sum": "1", "bc": "1", "python3": "1", "chage": "1", "wall": "1",
               "script": "1", "ls": "1", "ss": "8", "ufw": "8", "lvm": "8", "cryptsetup": "8", "pam_pwquality": "8", "sshd_config": "5",
               "sudoers": "5", "login.defs": "5", "dir_colors": "5", "crontab": "5"}   # what `man name` opens when the README gives no section
@@ -84,11 +88,11 @@ CURATED = [
     (r"`valgrind`", "[`valgrind`](https://valgrind.org/docs/manual/manual.html)"),
     (r"`norminette`", "[`norminette`](https://github.com/42School/norminette)"),
     (r"\*Efficient string matching: an aid to bibliographic search\*", "[*Efficient string matching: an aid to bibliographic search*](https://doi.org/10.1145/360825.360855)"),
-    (r"\*Compilers: Principles, Techniques, and Tools\*", "[*Compilers: Principles, Techniques, and Tools*](https://suif.stanford.edu/dragonbook/)"),
+    (r"\*Compilers: Principles, Techniques, and Tools\*", "[*Compilers: Principles, Techniques, and Tools*](https://en.wikipedia.org/wiki/Compilers:_Principles,_Techniques,_and_Tools)"),
     (r"\*Efficient Computation of LALR\(1\) Look-Ahead Sets\*", "[*Efficient Computation of LALR(1) Look-Ahead Sets*](https://doi.org/10.1145/69622.357187)"),
-    (r"\*Introduction to Automata Theory, Languages, and Computation\*", "[*Introduction to Automata Theory, Languages, and Computation*](https://www-cs-faculty.stanford.edu/~ullman/ialc.html)"),
+    (r"\*Introduction to Automata Theory, Languages, and Computation\*", "[*Introduction to Automata Theory, Languages, and Computation*](https://infolab.stanford.edu/~ullman/ialc.html)"),
     (r"\*Regular Expression Search Algorithm\*", "[*Regular Expression Search Algorithm*](https://doi.org/10.1145/363347.363387)"),
-    (r"\*Yacc: Yet Another Compiler-Compiler\*", "[*Yacc: Yet Another Compiler-Compiler*](https://dinosaur.compilertools.net/yacc/)"),
+    (r"\*Yacc: Yet Another Compiler-Compiler\*", "[*Yacc: Yet Another Compiler-Compiler*](https://web.archive.org/web/2023/https://dinosaur.compilertools.net/yacc/)"),
     (r"\*A floating-point technique for extending the available precision\*", "[*A floating-point technique for extending the available precision*](https://doi.org/10.1007/BF01397083)"),
     (r"\*The Art of Computer Programming\*", "[*The Art of Computer Programming*](https://www-cs-faculty.stanford.edu/~knuth/taocp.html)"),
     (r"\*Advanced Programming in the UNIX Environment\*", "[*Advanced Programming in the UNIX Environment*](http://www.apuebook.com/)"),
@@ -235,28 +239,59 @@ def read(path: Path):
 
 
 # --- --check-links ---------------------------------------------------------------------------------------------------------------------
-def check_link(url: str):
-    """(url, 'ok' | 'unsure' | 'broken', detail)."""
-    headers = {"User-Agent": "Mozilla/5.0 (readme link check)"}
+BROWSER = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+           "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.9"}
+ATTEMPTS = 3                                                        # (a 503, a reset, a timeout is often a server that is busy or that limits a script)
+PAUSE = 2.0                                                         # seconds before an attempt is repeated
+HOST_GAP = 0.4                                                      # seconds between two questions to the same site
+NAME_UNKNOWN = re.compile(r"nodename nor servname|Name or service not known|getaddrinfo|Temporary failure in name resolution|No address associated", re.I)
+
+
+def ask_once(url: str):
+    """(state, detail, repeat): 'ok', 'unsure' (the site refuses a script), 'broken' (gone for sure), and whether asking again may change it."""
     detail = ""
     for method in ("HEAD", "GET"):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers), timeout=20) as answer:
-                return url, "ok", str(answer.status)
+            with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=BROWSER), timeout=20) as answer:
+                return "ok", str(answer.status), False
         except urllib.error.HTTPError as error:
             detail = f"HTTP {error.code}"
             if error.code in (401, 403, 405, 429, 999):             # (sites that refuse a script are not proof that the page is gone)
                 if method == "GET":
-                    return url, "unsure", detail
+                    return "unsure", detail, error.code == 429
                 continue
             if method == "HEAD" and error.code in (400, 404, 501):
                 continue                                           # (some servers answer HEAD badly: ask again with GET)
-            return url, "broken", detail
+            if error.code >= 500:
+                return "unsure", detail, True                      # (the server is busy, or limits scripts: the page is not known to be gone)
+            return "broken", detail, False
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            detail = str(getattr(error, "reason", error))
+            reason = getattr(error, "reason", error)
+            detail = str(reason)
+            if NAME_UNKNOWN.search(detail) or isinstance(reason, ssl.SSLCertVerificationError):
+                return "broken", detail, False                     # no such site any more, or a certificate no browser accepts
             if method == "GET":
-                return url, "broken", detail
-    return url, "broken", detail
+                return "unsure", detail, True                      # (a reset, a refusal, a timeout: asked again, then left to a browser)
+    return "broken", detail, False
+
+
+def check_link(url: str):
+    """(url, 'ok' | 'unsure' | 'broken', detail)."""
+    for attempt in range(ATTEMPTS):
+        state, detail, repeat = ask_once(url)
+        if not repeat or attempt == ATTEMPTS - 1:
+            return url, state, detail
+        time.sleep(PAUSE * (attempt + 1))
+    return url, "unsure", detail
+
+
+def check_site(urls):
+    """The links of one site, one after the other: a site that sees eight questions at once refuses some of them."""
+    out = []
+    for url in urls:
+        out.append(check_link(url))
+        time.sleep(HOST_GAP)
+    return out
 
 
 def links_of_section(text: str):
@@ -285,15 +320,18 @@ def main() -> int:
             for url in links_of_section(text or ""):
                 where.setdefault(url.replace("%28", "(").replace("%29", ")"), set()).add(path)
         print(f"{len(where)} distinct link(s) in the Resources sections under {root}; asking each for its page...")
+        sites = {}
+        for url in sorted(where):
+            sites.setdefault(urllib.parse.urlsplit(url).netloc, []).append(url)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(check_link, sorted(where)))
+            results = sorted((r for chunk in pool.map(check_site, sites.values()) for r in chunk), key=lambda r: r[0])
         for url, state, detail in results:
             if state != "ok":
                 first = sorted(where[url])[0]
                 print(f"{state:7}  {url}  ({detail}; in {first}{' and %d more' % (len(where[url]) - 1) if len(where[url]) > 1 else ''})")
         broken = sum(1 for _, s, _ in results if s == "broken")
         unsure = sum(1 for _, s, _ in results if s == "unsure")
-        print(f"{len(results) - broken - unsure} ok, {unsure} unsure (the site refuses scripts), {broken} broken.")
+        print(f"{len(results) - broken - unsure} ok, {unsure} unsure (the site refused a script or did not answer: open it in a browser), {broken} broken.")
         return 1 if broken else 0
     files = changed_entries = 0
     unlinked_by_text = {}

@@ -131,6 +131,8 @@ def main() -> int:
     changed = right = 0
     for folder in tests_folders(root):
         label = folder.parent.relative_to(root)
+        if not (folder / "setup.sh").exists():                  # tests of another kind (a verify.sh of a project being written): not this look
+            continue
         scripts = sorted(p for p in folder.glob("*.sh") if p.name not in ("ui.sh", "display.sh"))
         new = {}
         for script in scripts:

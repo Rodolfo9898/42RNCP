@@ -497,3 +497,14 @@ def test_a_given_file_the_makefile_copies_is_left_out_of_the_object_checks_by_ma
     code, lines = makefile_run(project)
     assert code == 0 and not [l for l in lines if l.startswith("FAIL")], lines
     assert not any("given.o" in l for l in lines)                                                         # not even named
+
+
+def test_a_tests_folder_without_a_setup_is_left_alone(tmp_path):
+    """A project being written, whose tests are a verify.sh of their own (no setup.sh to source ui.sh from): no crash, nothing added to it."""
+    make_project(tmp_path, "libft")
+    (tmp_path / "ft_traceroute" / "tests").mkdir(parents=True)
+    (tmp_path / "ft_traceroute" / "tests" / "verify.sh").write_text("echo hello\n")
+    (tmp_path / "ft_traceroute" / "Makefile").write_text("all:\n")
+    done = subprocess.run([sys.executable, "-I", str(RESTYLE), str(tmp_path)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in (tmp_path / "ft_traceroute" / "tests").iterdir()) == ["verify.sh"]

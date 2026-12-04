@@ -219,6 +219,16 @@ readme:
 readme-links:
 	@python3 -I scripts/readme/resources.py $(PROJECTS_DIR) --check-links
 
+# What the READMEs and the comments of a project talk about: that project. Not the pages of the subject's PDF, not the other projects
+# (scripts/readme/ruler.py). The command takes the page references out of the READMEs, the comments, the Makefiles, the scripts and the
+# tests of every project (`foo (libasm.pdf p.8) bar` -> `foo bar`), and lists what it cannot reword by itself: a page that is part of a
+# sentence, and the mention of another project outside a README's structure (a project may name its own libraries: libft, ft_printf,
+# get_next_line, the submodules of libs/, and the files at its root). Exit 1 while something is listed.
+#   make readme-ruler                do it, then list the rest
+#   make readme-ruler ARGS=--dry-run only list what would change and what is flagged
+readme-ruler:
+	@python3 -I scripts/readme/ruler.py $(PROJECTS_DIR) $(ARGS)
+
 # The tests of the projects, all of them, with the same look (the platform, a header per section, PASS green, FAIL red, SKIP yellow, a verdict):
 #   make tests                       for every project of ./projects: make re (and make bonus when there is a bonus), tests/mandatory.sh, then
 #                                    tests/bonus.sh when there is one; one verdict line per step and a table at the end (scripts/tests/run-all.sh).
@@ -249,4 +259,4 @@ include-style:
 permission:
 	@python3 -I scripts/permission/tests-permission.py $(PROJECTS_DIR) $(ARGS)
 
-.PHONY: all build run clean fclean re models token url apple ssh pubkeys progress scraper-dirs samples samples-login samples-plan cursus cursus-sort cursus-update cursus-push cursus-refresh refresh update readme readme-links tests tests-style include-style permission test-extension
+.PHONY: all build run clean fclean re models token url apple ssh pubkeys progress scraper-dirs samples samples-login samples-plan cursus cursus-sort cursus-update cursus-push cursus-refresh refresh update readme readme-links readme-ruler tests tests-style include-style permission test-extension

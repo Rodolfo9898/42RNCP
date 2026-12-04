@@ -1,5 +1,5 @@
 #!/bin/bash
-# The look of the tests, the same in every project (the style of ft_script's tests): the platform, a header per section, PASS in green,
+# The look of the tests, the same in every project: the platform, a header per section, PASS in green,
 # FAIL in red, SKIP in yellow, and a summary with a clear verdict. Sourced by tests/setup.sh, which a project's tests/mandatory.sh and
 # tests/bonus.sh (or the tests/exNN.sh of a C++ module) source in turn; it prints the platform line once, when it is sourced.
 #
@@ -39,7 +39,7 @@ UI_PROJECT=$(basename "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)")
 UI_PART=$(basename "${0:-tests}" .sh)
 UI_PLATFORM=$(ui_platform)
 
-# norminette with a time limit (NORMINETTE_TIMEOUT seconds, 30 by default): on some files it never answers (dr-quine's Grace.c), and one hung check
+# norminette with a time limit (NORMINETTE_TIMEOUT seconds, 30 by default): on some files it never answers, and one hung check
 # must not stall a whole run. A timeout is a failure of that check, with a line saying so. Defined only when norminette is installed, so that
 # `command -v norminette` keeps telling the truth.
 if NORMINETTE_BIN=$(type -P norminette 2>/dev/null) && [ -n "$NORMINETTE_BIN" ]; then

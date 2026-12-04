@@ -1,5 +1,5 @@
 #!/bin/bash
-# The preliminary checks of a project's Makefile, the same in every project (the ones ft_script's tests do, without its names): what `make` builds, what
+# The preliminary checks of a project's Makefile, the same in every project: what `make` builds, what
 # `clean` and `fclean` remove, that `re` rebuilds, that nothing is relinked, and the flags. Sourced by tests/setup.sh; a project's tests/mandatory.sh (the first
 # exercise of a C++ module) calls `makefile_checks` once, before its own checks. Needs ui.sh and the project's check(); it finds the project folder by itself.
 #
